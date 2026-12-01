@@ -119,8 +119,7 @@ Write-Json (Join-Path $destination 'local/frontend/library.json') ([ordered]@{ve
 [IO.File]::WriteAllText((Join-Path $destination 'local/frontend/remote-play/installed.txt'),'2026.914.233613/6.2.0',$utf8)
 foreach ($dir in @('crates','scripts','resources','native')) { Copy-CleanTree (Join-Path $project $dir) (Join-Path $destination ('Source/'+$dir)) }
 foreach ($name in @('Cargo.toml','Cargo.lock','README.md','LICENSE')) { Copy-Item -LiteralPath (Join-Path $project $name) -Destination (Join-Path $destination 'Source') }
-New-Folder (Join-Path $destination 'Source/docs')
-Copy-Item -LiteralPath (Join-Path $project 'docs/FRIENDS-START.txt') -Destination (Join-Path $destination 'Source/docs')
+Copy-CleanTree (Join-Path $project 'docs') (Join-Path $destination 'Source/docs')
 Write-Json (Join-Path $destination 'PACKAGE-INPUTS.json') @($inputs | ForEach-Object { [ordered]@{file=[IO.Path]::GetFileName($_[0]);sha256=$_[1]} })
 # Full checked-out source, including initialized submodules and local tracked
 # modifications. Only tracked files enter; .git, build output and private state do not.
