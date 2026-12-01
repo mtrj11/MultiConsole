@@ -1,0 +1,27 @@
+[package]
+name = "frontend-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+emulator-core = { path = "../emulator-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+zip = { version = "=9.8.2", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+sha2 = "0.10"
+crc32fast = "1"
+getrandom = "0.3"
+semver = "1"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+
+[target.'cfg(windows)'.dependencies]
+hidapi = { version = "=2.6.7", default-features = false, features = ["windows-native"] }
+job-limits = "=0.1.0"
+windows = { version = "=0.58.0", features = ["Foundation", "Security_Cryptography_DataProtection", "Storage_Streams"] }
+
+[lints]
+workspace = true

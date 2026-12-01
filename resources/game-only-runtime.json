@@ -1,0 +1,16 @@
+{
+  "feature": "window-process-audio-wii-lobby-hotplug-v4",
+  "dolphin_commit": "e0f0bfec5003270c6252a51d1eae6e6bbec6c3ed",
+  "sunshine_commit": "63d35f702ee9e362e43263742981836ec0710384",
+  "retroarch_commit": "69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576",
+  "sunshine_sha256": "b9973459e6ba618e3e819a2f5495918487df20780c7a6bdc6f5b33fd5665f583",
+  "retroarch_sha256": "301998c865d8301e3b3ed7b656e4013417843f1710216ba62d29014a905aa571",
+  "support_files": {
+    "dolphin_libretro.dll": "5c641d4a89834b24107c608f152aa71e42efde7f508bb26943f3d93dbb62d6f2",
+    "wii-input.exe": "9ec9f26ee0c3cabeeb2469d22c38fa86332d27eee0d2ca4c6c34df121d8f4e55",
+    "liblzma-5.dll": "d97a260b8bb4f6affc34ec47249429240068b94bb6f7dc30c4d64daaafb3ac69",
+    "libwinpthread-1.dll": "94a9a4e2fe27b4bc827a4b209e9deb4cc3dc34bc025df06b849144f9d4c588f8",
+    "libstdc++-6.dll": "098e4964e3c8179847f7a1c313d2e8020ca12df3f1d18878a417a8f54d41505a",
+    "libgcc_s_seh-1.dll": "44f6318f96eb2aaf6e90400bb1178ab6d55b01ae2cf24846d6b30d96e87e89dd"
+  }
+}

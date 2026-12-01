@@ -1,0 +1,65 @@
+MULTICONSOLE — PERMANENT GAME DRIVE
+
+On the destination PC (Windows 10/11 x64):
+1. Attach/install this drive. Choose its permanent drive letter now.
+2. Open MultiConsole and double-click Setup.exe. Press Enter to begin.
+3. Stay online for any missing runtime or driver downloads. Accept Windows'
+   administrator prompt for the signed Microsoft/AMD installer when requested.
+4. Complete the AMD Auto-Detect installer if it opens. It checks compatible
+   drivers and offers an install/update when necessary. Restart if requested,
+   then run Setup again. No Rust, Visual Studio, or game downloads are needed.
+5. Use Launch.exe for normal play after setup finishes.
+
+Setup scans the package with Microsoft Defender, verifies every file checksum,
+checks/installs the Microsoft Visual C++ x64 runtime, and on AMD hardware runs
+AMD's official driver detector. Signatures and Defender must pass before any
+downloaded installer executes. Scans/checks can take several minutes. Keep the
+drive connected; messages show progress. Defender must be available and working.
+Normal Launch does not require an internet connection.
+
+Everything stays on this drive. Games are already included. Do not run the
+frontend executable directly: Launch selects the correct save/configuration
+folder. Do not change the drive letter or move this folder AFTER first setup;
+the launcher will stop rather than use incorrect save paths. If it happens,
+restore the drive letter/location reported by Launch. Any letter works BEFORE
+first setup. Keep at least 256 MB free plus space for new saves/imports.
+
+SAVES AND BACKUP
+The export date is in transfer-manifest.json. The original local/frontend is an
+export snapshot; initialized saves and settings are in local/active. Cemu Wii U
+saves/settings are in local/runtime/cemu/portable. Back up the entire MultiConsole
+folder. Progress made later on the original PC does not automatically sync here.
+Rerunning Setup checks dependencies and launches; it never resets your saves.
+Interrupted setup can be retried. Unpublished local/setup-state-* folders are
+preserved for inspection and can be removed after a successful setup with the
+app and all emulators closed. Do not remove local/active or local/frontend/games.
+
+RX 6800 GRAPHICS
+Start with Clean: N64/GameCube/Wii target 1440p with 2x MSAA; GameCube/Wii also use
+16x anisotropic filtering. Ultra is the optional 4K preset; test performance on
+this PC before using it broadly. Clean/Ultra use native rendering and disable
+FSR. To use FSR, choose a compatible lower-resolution preset and enable it.
+FSR works on both AMD and NVIDIA. Preserve glcore for the existing N64/Dolphin
+libretro setup. In Cemu (Wii U), select Vulkan and the RX 6800 graphics device.
+GPU drivers are handled by AMD's installer, not copied from the NVIDIA PC.
+
+CONTROLLERS
+Keyboard mappings are included. Real Wii Remotes need working Bluetooth, and
+original GameCube/N64 controllers need their USB adapters. No hardware-specific
+USB driver is blindly replaced by Setup. Use the app's controller screens to
+connect/test input after attaching the actual devices.
+The optional USB Bluetooth passthrough mode uses the bundled Dolphin core.
+See BLUETOOTH-PASSTHROUGH.txt for dedicated-adapter driver setup and F12 pairing.
+Setup never replaces a Bluetooth adapter driver automatically.
+
+TROUBLESHOOTING
+If downloads, signatures, Defender, or verification fail, Setup stops and keeps
+the game snapshot. Read its error and rerun after fixing the cause. Do not disable
+security checks. Setup is locally built, not Authenticode signed; Windows may
+display an unknown-publisher notice for our own Setup/Launch, while downloaded
+vendor installers are signature-checked. Source is included under Source/.
+
+Official dependency sources:
+https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist/
+https://www.amd.com/en/support/download/drivers.html
+https://cemu.info/

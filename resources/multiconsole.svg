@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <title>MultiConsole</title>
+  <rect x="26" y="20" width="204" height="216" rx="30" fill="#17202b" stroke="#75dfba" stroke-width="10"/>
+  <rect x="47" y="48" width="162" height="118" rx="16" fill="#75dfba"/>
+  <path d="M77 80h18v20h20v18H95v20H77v-20H57v-18h20z" fill="#17202b"/>
+  <circle cx="174" cy="91" r="13" fill="#17202b"/>
+  <circle cx="148" cy="127" r="13" fill="#17202b"/>
+  <path d="M73 197h110" stroke="#75dfba" stroke-width="10" stroke-linecap="round"/>
+</svg>

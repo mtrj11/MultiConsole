@@ -1,0 +1,258 @@
+[
+  {
+    "id": "n64-mupen64plus-next",
+    "system": "n64",
+    "name": "Mupen64Plus-Next",
+    "core": "mupen64plus_next",
+    "extensions": [
+      "z64",
+      "v64",
+      "n64"
+    ],
+    "setup": "Standard N64 cartridges do not require firmware.",
+    "docs": "https://docs.libretro.com/library/mupen64plus/"
+  },
+  {
+    "id": "gamecube-dolphin",
+    "system": "gamecube",
+    "name": "Dolphin",
+    "core": "dolphin",
+    "extensions": [
+      "iso",
+      "gcm",
+      "gcz",
+      "rvz",
+      "ciso",
+      "dol",
+      "elf",
+      "tgc"
+    ],
+    "setup": "Requires Dolphin support files in firmware/dolphin-emu/Sys. Run the console setup script or use RetroArch's Core System Files Downloader. Select GameCube explicitly when importing shared disc formats.",
+    "docs": "https://docs.libretro.com/library/dolphin/"
+  },
+  {
+    "id": "wii-dolphin",
+    "system": "wii",
+    "name": "Dolphin",
+    "core": "dolphin",
+    "extensions": [
+      "iso",
+      "wbfs",
+      "gcz",
+      "rvz",
+      "ciso",
+      "dol",
+      "elf",
+      "wad"
+    ],
+    "setup": "Requires firmware/dolphin-emu/Sys. Configure Wii Remote emulation and extensions in Dolphin core options/input settings; many games need motion or pointer controls.",
+    "docs": "https://docs.libretro.com/library/dolphin/"
+  },
+  {
+    "id": "wiiu-cemu",
+    "system": "wiiu",
+    "name": "Cemu",
+    "executable": "runtime/cemu/Cemu.exe",
+    "args": [
+      "-g",
+      "{rom}"
+    ],
+    "extensions": [
+      "wua",
+      "wud",
+      "wux",
+      "rpx"
+    ],
+    "setup": "Standalone Cemu: configure graphics and a Wii U GamePad/controller in Cemu. Import .wua or an extracted game's code/*.rpx. Encrypted disc images need your own matching keys in Cemu. Cemu manages updates, DLC and saves.",
+    "docs": "https://cemu.info/"
+  },
+  {
+    "id": "gbc-mgba",
+    "system": "gbc",
+    "name": "mGBA",
+    "core": "mgba",
+    "extensions": [
+      "gbc"
+    ],
+    "setup": "GBC BIOS is optional. This profile imports .gbc files only.",
+    "docs": "https://docs.libretro.com/library/mgba/"
+  },
+  {
+    "id": "gba-mgba",
+    "system": "gba",
+    "name": "mGBA",
+    "core": "mgba",
+    "extensions": [
+      "gba"
+    ],
+    "setup": "gba_bios.bin is optional; place it in your firmware folder if used.",
+    "docs": "https://docs.libretro.com/library/mgba/"
+  },
+  {
+    "id": "ps1-beetle-psx-hw",
+    "system": "ps1",
+    "name": "Beetle PSX HW",
+    "core": "mednafen_psx_hw",
+    "extensions": [
+      "cue",
+      "toc",
+      "m3u",
+      "ccd",
+      "exe",
+      "pbp",
+      "chd"
+    ],
+    "setup": "Requires a BIOS for your game's region: scph5500.bin (Japan), scph5501.bin (US), or scph5502.bin (Europe) in the firmware folder. Import the CUE or playlist, keeping its track files beside it.",
+    "docs": "https://docs.libretro.com/library/beetle_psx_hw/"
+  },
+  {
+    "id": "psp-ppsspp",
+    "system": "psp",
+    "name": "PPSSPP",
+    "core": "ppsspp",
+    "extensions": [
+      "elf",
+      "iso",
+      "cso",
+      "prx",
+      "pbp",
+      "chd"
+    ],
+    "setup": "Install PPSSPP assets into firmware/PPSSPP using RetroArch's Core System Files Downloader. See the setup guide before playing.",
+    "docs": "https://docs.libretro.com/library/ppsspp/"
+  },
+  {
+    "id": "saturn-beetle",
+    "system": "saturn",
+    "name": "Beetle Saturn",
+    "core": "mednafen_saturn",
+    "extensions": [
+      "cue",
+      "toc",
+      "m3u",
+      "ccd",
+      "chd"
+    ],
+    "setup": "Requires sega_101.bin for Japan or mpr-17933.bin for US/Europe in the firmware folder. Keep disc track files beside their CUE.",
+    "docs": "https://docs.libretro.com/library/beetle_saturn/"
+  },
+  {
+    "id": "dreamcast-flycast",
+    "system": "dreamcast",
+    "name": "Flycast",
+    "core": "flycast",
+    "extensions": [
+      "cdi",
+      "gdi",
+      "chd",
+      "cue",
+      "m3u"
+    ],
+    "setup": "Optional BIOS: firmware/dc/dc_boot.bin. Import the GDI/CUE descriptor, keeping all disc tracks together. Raw track .bin files are excluded from scans.",
+    "docs": "https://docs.libretro.com/library/flycast/"
+  },
+  {
+    "id": "ngp-beetle",
+    "system": "ngp",
+    "name": "Beetle NeoPop",
+    "core": "mednafen_ngp",
+    "extensions": [
+      "ngp",
+      "ngc"
+    ],
+    "setup": "No external BIOS required. Supports Neo Geo Pocket and Pocket Color.",
+    "docs": "https://docs.libretro.com/library/beetle_neopop/"
+  },
+  {
+    "id": "wonderswan-beetle",
+    "system": "wonderswan",
+    "name": "Beetle Cygne",
+    "core": "mednafen_wswan",
+    "extensions": [
+      "ws",
+      "wsc"
+    ],
+    "setup": "No external BIOS required. Supports WonderSwan and WonderSwan Color.",
+    "docs": "https://docs.libretro.com/library/beetle_cygne/"
+  },
+  {
+    "id": "switch-ryujinx",
+    "system": "switch",
+    "name": "Ryujinx / Ryubing",
+    "executable": "runtime/ryujinx/Ryujinx.exe",
+    "args": [
+      "{rom}"
+    ],
+    "extensions": [
+      "xci",
+      "nsp",
+      "nro",
+      "nso"
+    ],
+    "setup": "Manual setup: install Ryujinx/Ryubing and choose its executable with Edit profile. Install your own Switch firmware and prod.keys in the emulator, then configure controllers. Supports the original Switch; not Switch 2.",
+    "docs": "https://docs.ryujinx.app/guides/setup-guide/"
+  },
+  {
+    "id": "xbox360-xenia",
+    "system": "xbox360",
+    "name": "Xenia Canary",
+    "executable": "runtime/xenia/xenia_canary.exe",
+    "args": [
+      "{rom}"
+    ],
+    "extensions": [
+      "xex",
+      "iso"
+    ],
+    "setup": "Manual setup: install Xenia Canary and select its executable. Import default.xex from an extracted game or a supported Xbox 360 disc image. Compatibility and patches vary by title. Xenia manages saves.",
+    "docs": "https://github.com/xenia-canary/xenia-canary"
+  },
+  {
+    "id": "ps3-rpcs3",
+    "system": "ps3",
+    "name": "RPCS3",
+    "executable": "runtime/rpcs3/rpcs3.exe",
+    "args": [
+      "{rom}"
+    ],
+    "extensions": [
+      "bin",
+      "self",
+      "elf"
+    ],
+    "setup": "Manual setup: install RPCS3, official PS3 firmware and configure controllers in RPCS3. Import PS3_GAME/USRDIR/EBOOT.BIN, or a homebrew SELF/ELF. Only EBOOT.BIN is accepted among .bin files. Install PKG games in RPCS3 first.",
+    "docs": "https://rpcs3.net/quickstart"
+  },
+  {
+    "id": "ps4-shadps4",
+    "system": "ps4",
+    "name": "shadPS4 (experimental)",
+    "executable": "runtime/shadps4/shadPS4.exe",
+    "args": [
+      "-g",
+      "{rom}"
+    ],
+    "extensions": [
+      "bin",
+      "elf"
+    ],
+    "setup": "Experimental manual integration: select the shadPS4 emulator executable (not QtLauncher). Import an extracted game eboot.bin; supply your own required system modules and check upstream title compatibility. No games verified here.",
+    "docs": "https://github.com/shadps4-emu/shadPS4"
+  },
+  {
+    "id": "ps5-kytyps5",
+    "system": "ps5",
+    "name": "KytyPS5 (experimental)",
+    "executable": "runtime/kytyps5/kyty_emulator.exe",
+    "args": [
+      "--game",
+      "{rom}"
+    ],
+    "extensions": [
+      "zar",
+      "elf"
+    ],
+    "setup": "Experimental manual integration: install KytyPS5, select kyty_emulator.exe, and import a ZArchive game dump (.zar) or homebrew ELF. Directory-based games are not imported by this preset. No games verified here; behavior varies by build.",
+    "docs": "https://github.com/KytyPS5/KytyPS5"
+  }
+]

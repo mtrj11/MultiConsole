@@ -1,0 +1,876 @@
+diff --git a/cmake/targets/common.cmake b/cmake/targets/common.cmake
+index 19e1a9a..417911a 100644
+--- a/cmake/targets/common.cmake
++++ b/cmake/targets/common.cmake
+@@ -48,6 +48,8 @@ else()
+ endif()
+ 
+ #WebUI build
++option(MULTICONSOLE_REUSE_WEB_ASSETS "Use the scanned web assets from the identical upstream release" OFF)
++if(NOT MULTICONSOLE_REUSE_WEB_ASSETS)
+ find_program(NPM npm REQUIRED)
+ 
+ if(WIN32)
+@@ -93,6 +95,7 @@ add_custom_target(web-ui ALL
+         COMMAND "${CMAKE_COMMAND}" -E env "${NPM_PATH}" ${NPM_COMMAND} "${NPM}" ci ${NPM_INSTALL_FLAGS}
+         COMMAND "${CMAKE_COMMAND}" -E env "${NPM_PATH}" "SUNSHINE_BUILD_HOMEBREW=${NPM_BUILD_HOMEBREW}" "SUNSHINE_SOURCE_ASSETS_DIR=${NPM_SOURCE_ASSETS_DIR}" "SUNSHINE_ASSETS_DIR=${NPM_ASSETS_DIR}" ${NPM_COMMAND} "${NPM}" run build  # cmake-lint: disable=C0301
+         VERBATIM)
++endif()
+ 
+ # docs
+ if(BUILD_DOCS)
+diff --git a/src/confighttp.cpp b/src/confighttp.cpp
+index 1b47397..7ccdc91 100644
+--- a/src/confighttp.cpp
++++ b/src/confighttp.cpp
+@@ -31,6 +31,7 @@
+   #include "platform/virtualhid_input.h"
+   #include "platform/windows/misc.h"
+   #include "platform/windows/utf_utils.h"
++  #include "platform/windows/game_input.h"
+ 
+   #include <Windows.h>
+ #endif
+@@ -1274,6 +1275,72 @@ namespace confighttp {
+     send_response(response, output_tree);
+   }
+ 
++#ifdef _WIN32
++  /** @brief Read or update the game-only lobby through authenticated loopback management. */
++  void gameRoom(const resp_https_t &response, const req_https_t &request) {
++    if(!authenticate(response,request))return;
++    if(request->method=="POST"&&!validate_csrf_token(response,request,get_client_id(request)))return;
++    if(request->content.size()>2048){response->write(SimpleWeb::StatusCode::client_error_bad_request);return;}
++    try {
++      auto &channel=multiconsole::game_input().wii;
++      auto body=request->method=="GET"?nlohmann::json{{"action","poll"}}:nlohmann::json::parse(request->content.string());
++      if(body.value("action","")=="bind") {
++        const auto current=channel.room("@host",nlohmann::json{{"action","poll"}});
++        if(body.size()!=4||!channel.starting()||body.at("revision")!=current.at("revision")) {
++          response->write(SimpleWeb::StatusCode::client_error_conflict);return;
++        }
++        auto next=std::make_unique<multiconsole::game_target_t>(body.at("pid").get<std::string>().c_str(),body.at("created").get<std::string>().c_str());
++        if(!channel.started(body.at("revision").get<std::uint64_t>(),[&]{return multiconsole::bind_game(std::move(next));})) {
++          response->write(SimpleWeb::StatusCode::client_error_conflict);return;
++        }
++        send_response(response,channel.room("@host",nlohmann::json{{"action","poll"}}));return;
++      }
++      const auto result=channel.room("@host",body);
++      if(result.is_null()){response->write(SimpleWeb::StatusCode::client_error_conflict);return;}
++      send_response(response,result);
++    }catch(...){response->write(SimpleWeb::StatusCode::client_error_bad_request);}
++  }
++  void gameWii(const resp_https_t &response, const req_https_t &request) {
++    if (!authenticate(response,request)) return;
++    if (request->method=="GET") { send_response(response,multiconsole::game_input().wii.lease("@host")); return; }
++    if (!validate_csrf_token(response,request,get_client_id(request))) return;
++    if (request->content.size()>8192) { response->write(SimpleWeb::StatusCode::client_error_bad_request); return; }
++    try {
++      auto body=nlohmann::json::parse(request->content.string());
++      bool accepted=false;
++      if(body.size()==1 && body.contains("slots")) {
++        for(const auto &slot:body.at("slots")) {
++          const auto uuid=slot.at("uuid").get<std::string>();
++          if(!uuid.empty() && uuid!="@host" && nvhttp::get_cert_by_uuid(uuid).empty()) throw std::runtime_error("Pair this guest first");
++        }
++        accepted=multiconsole::game_input().wii.configure(body.at("slots"));
++      } else accepted=multiconsole::game_input().wii.update("@host",body);
++      if(!accepted) { response->write(SimpleWeb::StatusCode::client_error_conflict); return; }
++      send_response(response,nlohmann::json{{"status",true}});
++    } catch(...) { response->write(SimpleWeb::StatusCode::client_error_bad_request); }
++  }
++  void gameLobby(const resp_https_t &response, const req_https_t &request) {
++    if (!authenticate(response, request)) return;
++    if (request->method == "POST") {
++      if (!validate_csrf_token(response, request, get_client_id(request))) return;
++      try {
++        auto body = nlohmann::json::parse(request->content.string());
++        for (const auto &player : body.at("players")) {
++          const auto uuid = player.at("uuid").get<std::string>();
++          if (!uuid.empty() && nvhttp::get_cert_by_uuid(uuid).empty()) throw std::runtime_error("Pair this guest first");
++        }
++        if (!multiconsole::game_input().configure(body.at("players"))) throw std::runtime_error("Conflicting player assignments; disconnect a guest before removing it");
++      } catch (const std::exception &error) {
++        send_response(response, nlohmann::json {{"status", false}, {"error", error.what()}});
++        return;
++      }
++    }
++    auto status = multiconsole::game_input().status();
++    status["clients"] = nvhttp::get_all_clients();
++    send_response(response, status);
++  }
++#endif
++
+   /**
+    * @brief Enable or disable a client.
+    * @param response The HTTP response object.
+@@ -2360,6 +2427,14 @@ namespace confighttp {
+     server.resource["^/api/apps/([0-9]+)$"]["DELETE"] = deleteApp;
+     server.resource["^/api/apps/close$"]["POST"] = closeApp;
+     server.resource["^/api/clients/list$"]["GET"] = getClients;
++#ifdef _WIN32
++    server.resource["^/api/multiconsole/room$"]["GET"] = gameRoom;
++    server.resource["^/api/multiconsole/room$"]["POST"] = gameRoom;
++    server.resource["^/api/multiconsole/lobby$"]["GET"] = gameLobby;
++    server.resource["^/api/multiconsole/lobby$"]["POST"] = gameLobby;
++    server.resource["^/api/multiconsole/wii$"]["GET"] = gameWii;
++    server.resource["^/api/multiconsole/wii$"]["POST"] = gameWii;
++#endif
+     server.resource["^/api/clients/unpair$"]["POST"] = unpair;
+     server.resource["^/api/clients/unpair-all$"]["POST"] = unpairAll;
+     server.resource["^/api/clients/update$"]["POST"] = updateClient;
+diff --git a/src/input.cpp b/src/input.cpp
+index a12514d..6380f88 100644
+--- a/src/input.cpp
++++ b/src/input.cpp
+@@ -32,10 +32,16 @@ extern "C" {
+ #include "globals.h"
+ #include "input.h"
+ #include "logging.h"
++#include "nvhttp.h"
+ #include "platform/common.h"
+ #include "platform/virtualhid_input.h"
+ #include "thread_pool.h"
+ #include "utility.h"
++#ifdef _WIN32
++#include "platform/windows/game_input.h"
++#undef VK_F1
++#undef VK_F13
++#endif
+ 
+ // Win32 WHEEL_DELTA constant
+ #ifndef WHEEL_DELTA
+@@ -369,6 +375,9 @@ namespace input {
+    * @param input Retained input session whose gamepads should be destroyed.
+    */
+   void destroy_gamepads(const std::shared_ptr<input_t> &input) {
++#ifdef _WIN32
++    multiconsole::game_input().release(input.get());
++#endif
+     for (auto &gamepad : input->gamepads) {
+       if (gamepad.back_timeout_id) {
+         task_pool.cancel(gamepad.back_timeout_id);
+@@ -2067,6 +2076,24 @@ namespace input {
+     // Print the final input packet
+     input::print((void *) payload);
+ 
++    // MultiConsole accepts only game keys and never dispatches guest OS input.
++#ifdef _WIN32
++    const auto game_magic = util::endian::little(payload->magic);
++    if (game_magic == KEY_DOWN_EVENT_MAGIC || game_magic == KEY_UP_EVENT_MAGIC) {
++      auto packet = reinterpret_cast<PNV_KEYBOARD_PACKET>(payload);
++        multiconsole::game_input().key(input.get(), packet->keyCode & 0x00FF, game_magic == KEY_UP_EVENT_MAGIC);
++    } else if (game_magic == MULTI_CONTROLLER_MAGIC_GEN5) {
++      auto p = reinterpret_cast<PNV_MULTI_CONTROLLER_PACKET>(payload);
++      if (p->controllerNumber >= 0 && p->controllerNumber < 4) {
++        bool active = p->activeGamepadMask & (1 << p->controllerNumber);
++        multiconsole::game_input().pad(input.get(), p->controllerNumber, active ? p->buttonFlags : 0,
++          active ? p->leftTrigger : 0, active ? p->rightTrigger : 0,
++          active ? p->leftStickX : 0, active ? p->leftStickY : 0,
++          active ? p->rightStickX : 0, active ? p->rightStickY : 0);
++      }
++    }
++    return;
++#endif
+     // Send the batched input to the OS
+     switch (util::endian::little(payload->magic)) {
+       case MOUSE_MOVE_REL_MAGIC_GEN5:
+@@ -2200,6 +2227,9 @@ namespace input {
+    * @param input Retained stream input state to reset.
+    */
+   void reset_input_state(const std::shared_ptr<input_t> &input) {
++#ifdef _WIN32
++    multiconsole::game_input().clear(input.get());
++#endif
+     reset_mouse_buttons();
+     reset_keyboard_keys();
+     reset_gamepads(input);
+@@ -2209,6 +2239,7 @@ namespace input {
+    * @brief Reset the object to its initial empty state.
+    */
+   void reset(std::shared_ptr<input_t> &input) {
++    if (!input) return;
+     task_pool.cancel(key_press_repeat_id);
+     task_pool.cancel(input->mouse_left_button_timeout);
+ 
+@@ -2307,6 +2338,16 @@ namespace input {
+    * @brief Allocate and initialize platform input state for a stream.
+    */
+   std::shared_ptr<input_t> alloc(safe::mail_t mail, std::string session_id) {
++#ifdef _WIN32
++    // Fresh context per connection prevents old queued keys/resets touching a
++    // reconnected client. The game channel retains assignments by certificate UUID.
++    auto game_input = std::make_shared<input_t>(mail->event<input::touch_port_t>(mail::touch_port),
++      mail->queue<platf::gamepad_feedback_msg_t>(mail::gamepad_feedback));
++    int player = multiconsole::game_input().attach(game_input.get(), nvhttp::get_uuid_by_cert(session_id));
++    if (!player) { BOOST_LOG(error) << "Lobby full or this guest is already connected"; return nullptr; }
++    BOOST_LOG(info) << "MultiConsole guest assigned Player " << player;
++    return game_input;
++#endif
+     std::shared_ptr<input_t> input;
+     bool resumed = false;
+     {
+@@ -2331,6 +2372,11 @@ namespace input {
+       });
+     }
+ 
++    // Window capture never needs to move the desktop pointer. Each retained
++    // client receives its own game pad, including when resuming its stream.
++#ifdef _WIN32
++    return input;
++#endif
+     // Workaround to ensure new frames will be captured when a client connects
+     task_pool.pushDelayed([]() {
+       platf::move_mouse(platf_input, 1, 1);
+diff --git a/src/main.cpp b/src/main.cpp
+index f349a23..6f227b3 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -458,7 +458,7 @@ int main(int argc, char *argv[]) {
+     BOOST_LOG(warning) << "No gamepad input is available"sv;
+   }
+ 
+-  if (video::probe_encoders()) {
++  if (!std::getenv("MULTICONSOLE_LOBBY") && video::probe_encoders()) {
+     BOOST_LOG(error) << "Video failed to find working encoder"sv;
+   }
+ 
+diff --git a/src/nvhttp.cpp b/src/nvhttp.cpp
+index 8e33cad..95a5949 100644
+--- a/src/nvhttp.cpp
++++ b/src/nvhttp.cpp
+@@ -16,6 +16,7 @@
+ 
+ // lib includes
+ #include <boost/asio/ssl/context.hpp>
++#include <boost/asio/steady_timer.hpp>
+ #include <boost/asio/ssl/context_base.hpp>
+ #include <boost/property_tree/json_parser.hpp>
+ #include <boost/property_tree/ptree.hpp>
+@@ -38,6 +39,9 @@
+ #include "utility.h"
+ #include "uuid.h"
+ #include "video.h"
++#ifdef _WIN32
++#include "platform/windows/game_input.h"
++#endif
+ 
+ using namespace std::literals;
+ 
+@@ -198,9 +202,8 @@ namespace nvhttp {
+   client_t client_root;  ///< In-memory representation of the paired-client database.
+   std::atomic<uint32_t> session_id_counter;  ///< Monotonic counter used to allocate GameStream session IDs.
+ 
+-  // Set by TLS verify callback, read by launch/resume handler (single-threaded HTTPS server)
+-  std::string last_verified_client_cert;  ///< Last client certificate accepted by the TLS verify callback.  // NOSONAR(cpp:S5421): intentionally mutable global
+-  std::string last_verified_client_name;  ///< Friendly name of last client certificate accepted by the TLS verify callback. // NOSONAR(cpp:S5421): intentionally mutable global
++  /** @brief Check authorization and friendly name for the request's exact peer certificate. */
++  std::pair<bool, std::string> get_client_status(std::string_view cert_pem);
+ 
+   /**
+    * @brief Case-insensitive map used for HTTP headers and query parameters.
+@@ -466,7 +469,15 @@ namespace nvhttp {
+    * @param args Arguments forwarded to the callable or parser.
+    * @return Constructed launch session object.
+    */
+-  std::shared_ptr<rtsp_stream::launch_session_t> make_launch_session(bool host_audio, const args_t &args) {
++  /** @brief Obtain the peer identity from this request's TLS connection, never another client's handshake. */
++  std::string request_certificate(const req_https_t &request) {
++    auto socket = request->connection_socket();
++    if (!socket) return {};
++    crypto::x509_t certificate {SSL_get1_peer_certificate(socket->native_handle())};
++    return certificate ? crypto::pem(certificate) : std::string {};
++  }
++
++  std::shared_ptr<rtsp_stream::launch_session_t> make_launch_session(bool host_audio, const args_t &args, const req_https_t &request) {
+     auto launch_session = std::make_shared<rtsp_stream::launch_session_t>();
+ 
+     launch_session->id = ++session_id_counter;
+@@ -510,8 +521,8 @@ namespace nvhttp {
+       launch_session->rtsp_iv_counter = 0;
+     }
+     launch_session->rtsp_url_scheme = launch_session->rtsp_cipher ? "rtspenc://"s : "rtsp://"s;
+-    launch_session->client_cert = last_verified_client_cert;
+-    launch_session->client_name = last_verified_client_name;
++    launch_session->client_cert = request_certificate(request);
++    launch_session->client_name = get_client_status(launch_session->client_cert).second;
+ 
+     // Generate the unique identifiers for this connection that we will send later during RTSP handshake
+     unsigned char raw_payload[8];
+@@ -1287,6 +1298,13 @@ namespace nvhttp {
+     return named_cert_nodes;
+   }
+ 
++  std::string get_uuid_by_cert(std::string_view cert) {
++    std::lock_guard lock {client_auth_mutex()};
++    for (const auto &client : client_root.named_devices)
++      if (client.enabled && client.cert == cert) return client.uuid;
++    return {};
++  }
++
+   /**
+    * @brief Build the GameStream application list response.
+    *
+@@ -1366,7 +1384,14 @@ namespace nvhttp {
+     auto appid = util::from_view(get_arg(args, "appid"));
+ 
+     auto current_appid = proc::proc.running();
+-    if (current_appid > 0) {
++    // Guests may observe an idle server simultaneously and all send /launch.
++    // In a Wii room they join the same already-bound game; never execute it again.
++    bool join_existing = false;
++#ifdef _WIN32
++    join_existing = current_appid > 0 && current_appid == appid &&
++      multiconsole::game_ready() && multiconsole::game_input().wii.waiting_room();
++#endif
++    if (current_appid > 0 && !join_existing) {
+       tree.put("root.resume", 0);
+       tree.put("root.<xmlattr>.status_code", 400);
+       tree.put("root.<xmlattr>.status_message", "An app is already running on this host");
+@@ -1374,8 +1399,10 @@ namespace nvhttp {
+       return;
+     }
+ 
+-    host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
+-    auto launch_session = make_launch_session(host_audio, args);
++    if (!join_existing) {
++      host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
++    }
++    auto launch_session = make_launch_session(host_audio, args, request);
+ 
+     if (rtsp_stream::session_count() == 0) {
+       // The display should be restored in case something fails as there are no other sessions.
+@@ -1410,7 +1437,7 @@ namespace nvhttp {
+       return;
+     }
+ 
+-    if (appid > 0) {
++    if (appid > 0 && !join_existing) {
+       auto err = proc::proc.execute((int) appid, launch_session);
+       if (err) {
+         tree.put("root.<xmlattr>.status_code", err);
+@@ -1490,7 +1517,7 @@ namespace nvhttp {
+     if (no_active_sessions && args.find("localAudioPlayMode"s) != std::end(args)) {
+       host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
+     }
+-    const auto launch_session = make_launch_session(host_audio, args);
++    const auto launch_session = make_launch_session(host_audio, args, request);
+ 
+     if (no_active_sessions) {
+       // We want to prepare display only if there are no active sessions at
+@@ -1666,8 +1693,6 @@ namespace nvhttp {
+         return verified;
+       }
+ 
+-      last_verified_client_cert = pem;
+-      last_verified_client_name = client_name;
+       verified = 1;
+ 
+       return verified;
+@@ -1695,15 +1720,99 @@ namespace nvhttp {
+     };
+     https_server.resource["^/applist$"]["GET"] = applist;
+     https_server.resource["^/appasset$"]["GET"] = appasset;
+-    https_server.resource["^/launch$"]["GET"] = [&host_audio](auto resp, auto req) {
+-      launch(host_audio, resp, req);
++    // Upstream has one pending RTSP handshake. Keep requests on this event loop
++    // until it clears, without blocking Wii input/heartbeats or mixing session keys.
++    auto pending_stream_requests = std::make_shared<unsigned>(0);
++    auto start_stream = [&host_audio, &https_server, pending_stream_requests](resp_https_t resp, req_https_t req, bool resuming) {
++#ifdef _WIN32
++      // A stale/paired nonmember must not occupy a legitimate guest's wait slot.
++      if (!multiconsole::game_ready() || !multiconsole::game_input().wii.can_stream(get_uuid_by_cert(request_certificate(req)))) {
++        resp->write(SimpleWeb::StatusCode::client_error_conflict);return;
++      }
++#endif
++      if (*pending_stream_requests >= 3) {resp->write(SimpleWeb::StatusCode::client_error_conflict);return;}
++      ++*pending_stream_requests;
++      auto lifetime = std::shared_ptr<void>(nullptr, [pending_stream_requests](void*) {--*pending_stream_requests;});
++      auto timer = std::make_shared<boost::asio::steady_timer>(*https_server.io_service);
++      const auto deadline = std::chrono::steady_clock::now() + 4s;
++      auto retry = std::make_shared<std::function<void()>>();
++      std::weak_ptr<std::function<void()>> weak_retry = retry;
++      *retry = [resp, req, resuming, &host_audio, timer, deadline, weak_retry, lifetime]() {
++        if (std::chrono::steady_clock::now() >= deadline) {
++          resp->write(SimpleWeb::StatusCode::client_error_conflict);return;
++        }
++        if (rtsp_stream::launch_session_pending()) {
++          timer->expires_after(10ms);
++          timer->async_wait([next = weak_retry.lock()](const boost::system::error_code& ec) {
++            if (!ec && next) (*next)();
++          });
++          return;
++        }
++#ifdef _WIN32
++        if (!multiconsole::game_ready() || !multiconsole::game_input().wii.can_stream(get_uuid_by_cert(request_certificate(req)))) {
++          resp->write(SimpleWeb::StatusCode::client_error_conflict);return;
++        }
++#endif
++        if (resuming) resume(host_audio, resp, req); else launch(host_audio, resp, req);
++      };
++      (*retry)();
++    };
++    https_server.resource["^/launch$"]["GET"] = [start_stream](auto resp, auto req) {start_stream(resp,req,false);};
++    https_server.resource["^/resume$"]["GET"] = [start_stream](auto resp, auto req) {start_stream(resp,req,true);};
++    https_server.resource["^/cancel$"]["GET"] = [](auto resp, auto req) {
++#ifdef _WIN32
++      // Guests close their own viewer/leave the room. Only the host can stop a shared game.
++      if (multiconsole::game_input().wii.waiting_room()) {
++        resp->write(SimpleWeb::StatusCode::client_error_forbidden);return;
++      }
++#endif
++      cancel(resp, req);
++    };
++#ifdef _WIN32
++    https_server.resource["^/multiconsole/room$"]["POST"] = [](resp_https_t response, req_https_t request) {
++      const auto uuid=get_uuid_by_cert(request_certificate(request));
++      if(uuid.empty()||uuid=="@host"){response->write(SimpleWeb::StatusCode::client_error_unauthorized);return;}
++      if(request->content.size()>2048){response->write(SimpleWeb::StatusCode::client_error_bad_request);return;}
++      if(!multiconsole::game_input().wii.waiting_room()) {response->write("{\"unsupported\":true}",{{"Content-Type","application/json"}});return;}
++      try {
++        auto result=multiconsole::game_input().wii.room(uuid,nlohmann::json::parse(request->content.string()));
++        if(result.is_null()){response->write(SimpleWeb::StatusCode::client_error_conflict);return;}
++        response->write(result.dump(),{{"Content-Type","application/json"}});
++      }catch(...){response->write(SimpleWeb::StatusCode::client_error_bad_request);}
++    };
++    // Mutual TLS pairing authorizes exactly one guest's pad. No UUID supplied by the caller is trusted.
++    https_server.resource["^/multiconsole/wii$"]["GET"] = [](resp_https_t response, req_https_t request) {
++      const auto uuid = get_uuid_by_cert(request_certificate(request));
++      auto lease = multiconsole::game_input().wii.lease(uuid);
++      if (uuid.empty() || uuid == "@host" || lease.is_null()) { response->write(SimpleWeb::StatusCode::client_error_forbidden); return; }
++      response->write(lease.dump(),{{"Content-Type","application/json"}});
++    };
++    https_server.resource["^/multiconsole/wii$"]["POST"] = [](resp_https_t response, req_https_t request) {
++      const auto uuid = get_uuid_by_cert(request_certificate(request));
++      if (uuid.empty() || uuid == "@host") { response->write(SimpleWeb::StatusCode::client_error_unauthorized); return; }
++      if (request->content.size()>8192) { response->write(SimpleWeb::StatusCode::client_error_bad_request); return; }
++      try {
++        if (!multiconsole::game_input().wii.update(uuid,nlohmann::json::parse(request->content.string()))) { response->write(SimpleWeb::StatusCode::client_error_conflict); return; }
++        response->write("{\"status\":true}",{{"Content-Type","application/json"}});
++      } catch (...) { response->write(SimpleWeb::StatusCode::client_error_bad_request); }
+     };
+-    https_server.resource["^/resume$"]["GET"] = [&host_audio](auto resp, auto req) {
+-      resume(host_audio, resp, req);
++    https_server.resource["^/multiconsole/keyboard$"]["POST"] = [](resp_https_t response, req_https_t request) {
++      response->close_connection_after_response = true;
++      const auto uuid = get_uuid_by_cert(request_certificate(request));
++      if (uuid.empty() || uuid == "@host") { response->write(SimpleWeb::StatusCode::client_error_unauthorized); return; }
++      if (request->content.size() > 2048) { response->write(SimpleWeb::StatusCode::client_error_bad_request); return; }
++      try {
++        const auto body = nlohmann::json::parse(request->content.string());
++        if (body.size() != 1 || !body.contains("keys") || !multiconsole::game_input().keyboard(uuid, body.at("keys"))) {
++          response->write(SimpleWeb::StatusCode::client_error_bad_request); return;
++        }
++        response->write("{\"status\":true}", {{"Content-Type", "application/json"}});
++      } catch (const std::exception &) { response->write(SimpleWeb::StatusCode::client_error_bad_request); }
+     };
+-    https_server.resource["^/cancel$"]["GET"] = cancel;
++#endif
+ 
+     https_server.config.reuse_address = true;
++    https_server.config.max_request_streambuf_size = 65536;
+     https_server.config.address = net::get_bind_address(address_family);
+     https_server.config.port = port_https;
+ 
+diff --git a/src/nvhttp.h b/src/nvhttp.h
+index fe7e2c6..7b6be80 100644
+--- a/src/nvhttp.h
++++ b/src/nvhttp.h
+@@ -28,6 +28,8 @@
+  * @brief Contains all the functions and variables related to the nvhttp (GameStream) server.
+  */
+ namespace nvhttp {
++  /** @brief Resolve an authenticated certificate to its stable paired-client UUID. */
++  std::string get_uuid_by_cert(std::string_view cert);
+ 
+   /**
+    * @brief The protocol version.
+diff --git a/src/platform/windows/audio.cpp b/src/platform/windows/audio.cpp
+index 9ace2a6..6db7824 100644
+--- a/src/platform/windows/audio.cpp
++++ b/src/platform/windows/audio.cpp
+@@ -21,6 +21,8 @@
+ #include "src/logging.h"
+ #include "src/platform/common.h"
+ #include "utf_utils.h"
++#include "game_capture.h"
++#include "game_audio.h"
+ 
+ // Must be the last included file
+ // clang-format off
+@@ -562,6 +564,46 @@ namespace platf::audio {
+    */
+   class mic_wasapi_t: public mic_t {
+   public:
++    /**
++     * @brief Initialize audio exclusively from the retained emulator process tree.
++     * @param sample_rate Required 48 kHz stream rate.
++     * @param frame_size Encoder frame size.
++     * @param channels_out Required stereo layout.
++     * @param continuous Whether to supply silence during quiet game scenes.
++     * @return Zero on success; failure never switches to system audio.
++     */
++    int init_game(std::uint32_t sample_rate, std::uint32_t frame_size, std::uint32_t channels_out, bool continuous) {
++      auto &target = multiconsole::game_target();
++      if (!target.valid() || sample_rate != 48000 || channels_out != 2) return -1;
++      audio_event.reset(CreateEventA(nullptr, FALSE, FALSE, nullptr));
++      if (!audio_event) return -1;
++      IAudioClient *client = nullptr;
++      auto status = multiconsole::activate_game_audio(target.pid, &client);
++      if (FAILED(status)) {
++        BOOST_LOG(error) << "Game audio activation failed: " << util::hex(status).to_string_view();
++        return -1;
++      }
++      audio_client.reset(client);
++      if (!target.valid()) return -1;
++      auto format = create_waveformat(sample_format_e::f32, 2, waveformat_mask_stereo);
++      status = audio_client->Initialize(AUDCLNT_SHAREMODE_SHARED,
++        AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
++        0, 0, &format.Format, nullptr);
++      if (FAILED(status)) return -1;
++      channels = 2;
++      continuous_audio = continuous;
++      follows_default_device = false;
++      game_only = true;
++      default_latency_ms = 10;
++      std::uint32_t frames = 0;
++      if (FAILED(audio_client->GetBufferSize(&frames))) return -1;
++      sample_buf = util::buffer_t<float> {std::max(frames, frame_size) * 2 * channels_out};
++      sample_buf_pos = std::begin(sample_buf);
++      if (FAILED(audio_client->GetService(IID_IAudioCaptureClient, (void **) &audio_capture)) ||
++          FAILED(audio_client->SetEventHandle(audio_event.get())) || FAILED(audio_client->Start())) return -1;
++      BOOST_LOG(info) << "MultiConsole GAME AUDIO ONLY: PID " << target.pid;
++      return 0;
++    }
+     /**
+      * @brief Deliver a captured audio sample to Sunshine's audio pipeline.
+      *
+@@ -569,6 +611,7 @@ namespace platf::audio {
+      * @return Capture status reported to the streaming pipeline.
+      */
+     capture_e sample(std::vector<float> &sample_out) override {
++      if (game_only && !multiconsole::game_target().valid()) return capture_e::error;
+       auto sample_size = sample_out.size();
+ 
+       // Refill the sample buffer if needed
+@@ -853,7 +896,8 @@ namespace platf::audio {
+     float *sample_buf_pos;  ///< Current write position in `sample_buf`.
+     int channels;  ///< Number of channels in the capture format.
+     bool continuous_audio;  ///< Whether audio packets continue during silence.
+-    bool follows_default_device;  ///< Whether capture follows the default render device rather than an explicit sink.
++    bool follows_default_device = false;  ///< Whether capture follows the default render device rather than an explicit sink.
++    bool game_only = false;  ///< Whether process liveness gates every delivered audio frame.
+ 
+     HANDLE mmcss_task_handle = nullptr;  ///< MMCSS task handle for the audio capture thread.
+   };
+@@ -987,6 +1031,10 @@ namespace platf::audio {
+     std::unique_ptr<mic_t> microphone(const std::uint8_t *mapping, int channels, std::uint32_t sample_rate, std::uint32_t frame_size, bool continuous_audio, [[maybe_unused]] bool host_audio_enabled) override {
+       auto mic = std::make_unique<mic_wasapi_t>();
+ 
++      // Dedicated backend: missing/unsupported process capture is a hard failure.
++      if (mic->init_game(sample_rate, frame_size, channels, continuous_audio)) return nullptr;
++      return mic;
++
+       // Prefer the sink that was assigned to this capture session since it accounts
+       // for the priority between virtual and configured sinks.
+       const auto &requested_sink = assigned_sink.empty() ? config::audio.sink : assigned_sink;
+diff --git a/src/platform/windows/display.h b/src/platform/windows/display.h
+index 514cb31..dae4863 100644
+--- a/src/platform/windows/display.h
++++ b/src/platform/windows/display.h
+@@ -18,6 +18,7 @@
+ #include "src/platform/common.h"
+ #include "src/utility.h"
+ #include "src/video.h"
++#include "game_frames.h"
+ 
+ namespace platf::dxgi {
+   extern const char *format_str[];
+@@ -708,6 +709,9 @@ namespace platf::dxgi {
+    * Display duplicator that uses the Windows.Graphics.Capture API.
+    */
+   class wgc_capture_t {
++    std::unique_ptr<multiconsole::game_frames_t> game_frames;  ///< Emulator-owned frames; no desktop source.
++    int target_width = 0;  ///< Immutable game-window frame width for this capture session.
++    int target_height = 0;  ///< Immutable game-window frame height for this capture session.
+     winrt::Windows::Graphics::DirectX::Direct3D11::IDirect3DDevice uwp_device {nullptr};
+     winrt::Windows::Graphics::Capture::GraphicsCaptureItem item {nullptr};
+     winrt::Windows::Graphics::Capture::Direct3D11CaptureFramePool frame_pool {nullptr};
+diff --git a/src/platform/windows/display_base.cpp b/src/platform/windows/display_base.cpp
+index 151b8a6..4066ce7 100644
+--- a/src/platform/windows/display_base.cpp
++++ b/src/platform/windows/display_base.cpp
+@@ -253,7 +253,9 @@ namespace platf::dxgi {
+       // This will return false if the HDR state changes or for any number of other
+       // display or GPU changes. We should reinit to examine the updated state of
+       // the display subsystem. It is recommended to call this once per frame.
+-      if (!factory->IsCurrent()) {
++      // The source is an emulator-owned texture, independent of desktop topology.
++      // Moving/minimizing windows or attaching a monitor must not restart guests.
++      if (FAILED(device->GetDeviceRemovedReason())) {
+         return platf::capture_e::reinit;
+       }
+ 
+@@ -511,7 +513,7 @@ namespace platf::dxgi {
+             continue;
+           }
+ 
+-          if (desc.AttachedToDesktop && test_dxgi_duplication(adapter_tmp, output_tmp, false)) {
++          if (desc.AttachedToDesktop) {
+             output = std::move(output_tmp);
+ 
+             offset_x = desc.DesktopCoordinates.left;
+@@ -1014,23 +1016,9 @@ namespace platf {
+    * @param hwdevice_type enables possible use of hardware encoder
+    */
+   std::shared_ptr<display_t> display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config) {
+-    if (config::video.capture == "ddx" || config::video.capture.empty()) {
+-      if (hwdevice_type == mem_type_e::dxgi) {
+-        auto disp = std::make_shared<dxgi::display_ddup_vram_t>();
+-
+-        if (!disp->init(config, display_name)) {
+-          return disp;
+-        }
+-      } else if (hwdevice_type == mem_type_e::system) {
+-        auto disp = std::make_shared<dxgi::display_ddup_ram_t>();
+-
+-        if (!disp->init(config, display_name)) {
+-          return disp;
+-        }
+-      }
+-    }
+-
+-    if (config::video.capture == "wgc" || config::video.capture.empty()) {
++    // This dedicated MultiConsole backend never selects display duplication,
++    // including automatic encoder probes and capture-reinitialization paths.
++    {
+       if (hwdevice_type == mem_type_e::dxgi) {
+         auto disp = std::make_shared<dxgi::display_wgc_vram_t>();
+ 
+@@ -1108,7 +1096,7 @@ namespace platf {
+           << std::endl;
+ 
+         // Don't include the display in the list if we can't actually capture it
+-        if (desc.AttachedToDesktop && dxgi::test_dxgi_duplication(adapter, output, true)) {
++        if (desc.AttachedToDesktop) {
+           display_names.emplace_back(std::move(device_name));
+         }
+       }
+diff --git a/src/platform/windows/display_wgc.cpp b/src/platform/windows/display_wgc.cpp
+index b85dbd2..4895398 100644
+--- a/src/platform/windows/display_wgc.cpp
++++ b/src/platform/windows/display_wgc.cpp
+@@ -7,6 +7,7 @@
+ 
+ // local includes
+ #include "display.h"
++#include "game_capture.h"
+ #include "misc.h"
+ #include "src/logging.h"
+ 
+@@ -101,78 +102,20 @@ namespace platf::dxgi {
+    * @return 0 on success, -1 on failure.
+    */
+   int wgc_capture_t::init(display_base_t *display, const ::video::config_t &config) {
+-    HRESULT status;
+-    dxgi::dxgi_t dxgi;
+-    winrt::com_ptr<::IInspectable> d3d_comhandle;
+-    try {
+-      if (!winrt::GraphicsCaptureSession::IsSupported()) {
+-        BOOST_LOG(error) << "Screen capture is not supported on this device for this release of Windows!"sv;
+-        return -1;
+-      }
+-      if (FAILED(status = display->device->QueryInterface(IID_IDXGIDevice, (void **) &dxgi))) {
+-        BOOST_LOG(error) << "Failed to query DXGI interface from device [0x"sv << util::hex(status).to_string_view() << ']';
+-        return -1;
+-      }
+-      if (FAILED(status = winrt::CreateDirect3D11DeviceFromDXGIDevice(*&dxgi, d3d_comhandle.put()))) {
+-        BOOST_LOG(error) << "Failed to query WinRT DirectX interface from device [0x"sv << util::hex(status).to_string_view() << ']';
+-        return -1;
+-      }
+-    } catch (winrt::hresult_error &e) {
+-      BOOST_LOG(error) << "Screen capture is not supported on this device for this release of Windows: failed to acquire device: [0x"sv << util::hex(e.code()).to_string_view() << ']';
+-      return -1;
+-    }
+-
+-    DXGI_OUTPUT_DESC output_desc;
+-    uwp_device = d3d_comhandle.as<winrt::IDirect3DDevice>();
+-    display->output->GetDesc(&output_desc);
+-
+-    auto monitor_factory = winrt::get_activation_factory<winrt::GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
+-    if (monitor_factory == nullptr || FAILED(status = monitor_factory->CreateForMonitor(output_desc.Monitor, winrt::guid_of<winrt::IGraphicsCaptureItem>(), winrt::put_abi(item)))) {
+-      BOOST_LOG(error) << "Screen capture is not supported on this device for this release of Windows: failed to acquire display: [0x"sv << util::hex(status).to_string_view() << ']';
+-      return -1;
+-    }
+-
+-    if (config.dynamicRange) {
+-      display->capture_format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+-    } else {
+-      display->capture_format = DXGI_FORMAT_B8G8R8A8_UNORM;
+-    }
+-
+-    try {
+-      frame_pool = winrt::Direct3D11CaptureFramePool::CreateFreeThreaded(uwp_device, static_cast<winrt::Windows::Graphics::DirectX::DirectXPixelFormat>(display->capture_format), 2, item.Size());
+-      capture_session = frame_pool.CreateCaptureSession(item);
+-      frame_pool.FrameArrived({this, &wgc_capture_t::on_frame_arrived});
+-    } catch (winrt::hresult_error &e) {
+-      BOOST_LOG(error) << "Screen capture is not supported on this device for this release of Windows: failed to create capture session: [0x"sv << util::hex(e.code()).to_string_view() << ']';
+-      return -1;
+-    }
+-    try {
+-      if (winrt::ApiInformation::IsPropertyPresent(L"Windows.Graphics.Capture.GraphicsCaptureSession", L"IsBorderRequired")) {
+-        capture_session.IsBorderRequired(false);
+-      } else {
+-        BOOST_LOG(warning) << "Can't disable colored border around capture area on this version of Windows";
+-      }
+-    } catch (winrt::hresult_error &e) {
+-      BOOST_LOG(warning) << "Screen capture may not be fully supported on this device for this release of Windows: failed to disable border around capture area: [0x"sv << util::hex(e.code()).to_string_view() << ']';
+-    }
+-    try {
+-      if (winrt::ApiInformation::IsPropertyPresent(L"Windows.Graphics.Capture.GraphicsCaptureSession", L"MinUpdateInterval")) {
+-        capture_session.MinUpdateInterval(4ms);  // 250Hz
+-      } else {
+-        BOOST_LOG(warning) << "Can't set MinUpdateInterval on this version of Windows";
+-      }
+-    } catch (winrt::hresult_error &e) {
+-      BOOST_LOG(warning) << "Screen capture may be capped to 60fps on this device for this release of Windows: failed to set MinUpdateInterval: [0x"sv << util::hex(e.code()).to_string_view() << ']';
+-    }
+-    try {
+-      capture_session.StartCapture();
+-    } catch (winrt::hresult_error &e) {
+-      BOOST_LOG(error) << "Screen capture is not supported on this device for this release of Windows: failed to start capture: [0x"sv << util::hex(e.code()).to_string_view() << ']';
++    if (config.dynamicRange) return -1;
++    game_frames = std::make_unique<multiconsole::game_frames_t>();
++    if (!game_frames->init(display->device.get())) {
++      BOOST_LOG(error) << "MultiConsole direct game frames unavailable; no desktop fallback";
+       return -1;
+     }
++    display->width = display->width_before_rotation = multiconsole::game_frames_t::width;
++    display->height = display->height_before_rotation = multiconsole::game_frames_t::height;
++    display->offset_x = display->offset_y = 0;
++    display->display_rotation = DXGI_MODE_ROTATION_IDENTITY;
++    display->capture_format = DXGI_FORMAT_B8G8R8A8_UNORM;
++    BOOST_LOG(info) << "MultiConsole DIRECT GAME FRAMES: PID " << multiconsole::game_target().pid << ", 1280x720; independent of host minimize";
+     return 0;
+   }
+-
+   /**
+    * This function runs in a separate thread spawned by the frame pool and is a producer of frames.
+    * To maintain parity with the original display interface, this frame will be consumed by the capture thread.
+@@ -203,45 +146,25 @@ namespace platf::dxgi {
+    * If not available, the capture thread blocks until one is, or the wait times out.
+    */
+   capture_e wgc_capture_t::next_frame(std::chrono::milliseconds timeout, ID3D11Texture2D **out, uint64_t &out_time) {
+-    // this CONSUMER runs in the capture thread
+-    release_frame();
+-
+-    AcquireSRWLockExclusive(&frame_lock);
+-    if (produced_frame == nullptr && SleepConditionVariableSRW(&frame_present_cv, &frame_lock, timeout.count(), 0) == 0) {
+-      ReleaseSRWLockExclusive(&frame_lock);
+-      if (GetLastError() == ERROR_TIMEOUT) {
+-        return capture_e::timeout;
+-      } else {
+-        return capture_e::error;
+-      }
+-    }
+-    if (produced_frame) {
+-      consumed_frame = produced_frame;
+-      produced_frame = nullptr;
+-    }
+-    ReleaseSRWLockExclusive(&frame_lock);
+-    if (consumed_frame == nullptr) {  // spurious wakeup
+-      return capture_e::timeout;
++    if (!game_frames) return capture_e::error;
++    const int result = game_frames->next(timeout, out, out_time);
++    if (result < 0) {
++      multiconsole::game_target().failed = true;
++      BOOST_LOG(error) << "Direct game frame producer stopped or failed validation";
+     }
+-
+-    auto capture_access = consumed_frame.Surface().as<winrt::IDirect3DDxgiInterfaceAccess>();
+-    if (capture_access == nullptr) {
+-      return capture_e::error;
+-    }
+-    capture_access->GetInterface(IID_ID3D11Texture2D, (void **) out);
+-    out_time = consumed_frame.SystemRelativeTime().count();  // raw ticks from query performance counter
+-    return capture_e::ok;
++    return result > 0 ? capture_e::ok : result == 0 ? capture_e::timeout : capture_e::error;
+   }
+-
+   capture_e wgc_capture_t::release_frame() {
+     if (consumed_frame != nullptr) {
+-      consumed_frame.Close();
++      try { consumed_frame.Close(); }
++      catch (winrt::hresult_error &) { multiconsole::game_target().failed = true; }
+       consumed_frame = nullptr;
+     }
+     return capture_e::ok;
+   }
+ 
+   int wgc_capture_t::set_cursor_visible(bool x) {
++    if (game_frames) return 0;
+     try {
+       if (capture_session.IsCursorCaptureEnabled() != x) {
+         capture_session.IsCursorCaptureEnabled(x);
+diff --git a/src/rtsp.cpp b/src/rtsp.cpp
+index c7135dd..7d23396 100644
+--- a/src/rtsp.cpp
++++ b/src/rtsp.cpp
+@@ -742,6 +742,10 @@ namespace rtsp_stream {
+   /**
+    * @brief Queue a launch session until the RTSP client connects.
+    */
++  bool launch_session_pending() {
++    return bool(server.launch_event.view(0s));
++  }
++
+   void launch_session_raise(std::shared_ptr<launch_session_t> launch_session) {
+     server.session_raise(std::move(launch_session));
+   }
+diff --git a/src/rtsp.h b/src/rtsp.h
+index 8fa8dd6..a9a81ae 100644
+--- a/src/rtsp.h
++++ b/src/rtsp.h
+@@ -51,6 +51,8 @@ namespace rtsp_stream {
+    *
+    * @param launch_session Session state prepared by the GameStream launch handler.
+    */
++  bool launch_session_pending();
++
+   void launch_session_raise(std::shared_ptr<launch_session_t> launch_session);
+ 
+   /**
+diff --git a/src/stream.cpp b/src/stream.cpp
+index 1291c9c..9bc3cc9 100644
+--- a/src/stream.cpp
++++ b/src/stream.cpp
+@@ -2263,12 +2263,13 @@ namespace stream {
+      * @brief Start the audio, video, and control workers for a streaming session.
+      */
+     int start(session_t &session, const std::string &addr_string) {
+-      session.input = input::alloc(session.mail, session.input_session_id);
+-
+       session.broadcast_ref = broadcast.ref();
+       if (!session.broadcast_ref) {
+         return -1;
+       }
++      session.input = input::alloc(session.mail, session.input_session_id);
++      if (!session.input) return -1;
++      auto input_failure = util::fail_guard([&session]() { input::reset(session.input); });
+ 
+       session.control.expected_peer_address = addr_string;
+       BOOST_LOG(debug) << "Expecting incoming session connections from "sv << addr_string;
+@@ -2301,6 +2302,7 @@ namespace stream {
+ #endif
+       }
+ 
++      input_failure.disable();
+       return 0;
+     }
+ 
+diff --git a/third-party/Simple-Web-Server b/third-party/Simple-Web-Server
+--- a/third-party/Simple-Web-Server
++++ b/third-party/Simple-Web-Server
+@@ -1 +1 @@
+-Subproject commit 546895a93a29062bb178367b46c7afb72da9881e
++Subproject commit 546895a93a29062bb178367b46c7afb72da9881e-dirty

@@ -1,0 +1,17 @@
+[workspace]
+members = ["crates/emulator-core", "crates/n64", "crates/console", "crates/frontend-core", "crates/desktop", "crates/transfer"]
+default-members = ["crates/console"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.1"
+edition = "2021"
+rust-version = "1.89"
+license = "MIT"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

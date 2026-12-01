@@ -1,0 +1,122 @@
+MULTICONSOLE - WII BLUETOOTH PASSTHROUGH
+
+Passthrough lets the emulated Wii communicate directly with a compatible
+Bluetooth adapter. It can help aftermarket remotes that fail with ordinary
+Windows Bluetooth. This app uses its existing bundled Dolphin core; standalone
+Dolphin and a core update are not required. Compatibility with your particular
+remotes and adapter still needs a physical test and is not guaranteed.
+
+CHOOSING HARDWARE
+
+An original Wii Bluetooth module connected through a purpose-built USB board
+is the closest hardware match. DacoTaco's Adapter V4 is sold assembled with an
+original module and case; the seller requires you to supply a USB-C or Micro-USB
+cable and complete OS driver setup. Check the current listing before buying:
+https://www.abbiedoobie.com/product/bluetooth-passthrough-adapter/
+
+The ASUS USB-BT500 is a more conventional USB option. Dolphin's 2509 report
+identifies it among adapters enabled by Realtek firmware support, which is
+present in our bundled core. Exact hardware revisions and clone remotes still
+need testing; a generic "Bluetooth 5" label alone is not sufficient evidence:
+https://dolphin-emu.org/blog/2025/09/16/dolphin-progress-report-release-2509/
+
+Use a dedicated USB adapter and leave your built-in Intel adapter for headphones,
+keyboards and other devices. Some Intel hardware may work with passthrough,
+depending on its hardware ID, but replacing its Bluetooth driver removes its
+ordinary Bluetooth function. We have not validated your Intel adapter for this.
+
+A DolphinBar cannot act as the passthrough Bluetooth adapter. Pointing still
+requires a powered infrared sensor bar, separate from the Bluetooth connection.
+A USB-powered sensor bar provides the infrared reference points; it does not
+pair the remote. MotionPlus support (built in or an accessory) is necessary for
+games that require it. Up to four remotes can be used, depending on the adapter
+and game.
+
+ONE-TIME WINDOWS DRIVER SETUP
+
+The app does not install or replace Bluetooth drivers. Follow Dolphin's Windows
+passthrough instructions for the specific adapter:
+https://wiki.dolphin-emu.org/index.php?title=Bluetooth_Passthrough
+
+1. Close games and other programs using the adapter. Plug in the dedicated USB
+   dongle. In Device Manager, open its Properties -> Details -> Hardware Ids.
+   Record its VID/PID. Unplug/replug the dongle to confirm which device it is.
+2. Download Zadig from its official site: https://zadig.akeo.ie/
+   Open Options -> List All Devices. Select only the verified USB adapter and
+   compare Zadig's USB ID with the VID/PID you recorded. Names alone can be
+   ambiguous. Do not select the built-in Intel adapter, a keyboard/mouse, or a
+   USB hub. If the target cannot be verified, stop before replacing a driver.
+3. Choose libusbK and install/replace the driver for that verified adapter.
+   Administrator access is required. This reserves it for passthrough; it will
+   no longer connect normal Windows Bluetooth devices with that driver.
+4. Restart/reconnect the dongle if the driver installer requests it. Leave other
+   Bluetooth devices connected through the built-in adapter. To undo the
+   change later, restore the original driver for this same verified device
+   using Device Manager/vendor instructions.
+
+LAUNCH AND PAIR
+
+1. Open Controllers -> Wii Remote connection & test. Close any running game.
+2. Select USB Bluetooth passthrough. Under Game and multiplayer setup, choose a
+   Wii game and click Save passthrough setup & launch game.
+3. Click the game window. Tap F12 once, then press the red SYNC button inside
+   the remote's battery compartment. Pair remotes one at a time. Use the game's
+   player indicators and controls to confirm success; blinking alone is not
+   proof of a connection. Do not use Windows' normal Bluetooth pairing dialog
+   for this mode.
+4. Test buttons, motion and pointing inside the game. The app's Windows HID
+   tester is unavailable in passthrough because the adapter belongs to Dolphin.
+   A saved mode or detected USB device is not a verified remote connection.
+5. F11 + F1 opens the RetroArch menu in this mode. F12 is reserved for remote
+   synchronization. Wii keyboard simulation/emulated remotes are disabled.
+
+Changes apply after closing and relaunching the game. To return to the ordinary
+connection route, choose Standard Bluetooth and save/relaunch; to use keyboard
+controls again, choose the keyboard preset in Controllers. Mode selection does
+not restore a USB adapter's Windows Bluetooth driver.
+
+SAVES, PAIRING AND FIRST-USE FIRMWARE
+
+Use the game's own save system. Passthrough save states are unsupported/unverified,
+even within the same mode, and a state made in standard Bluetooth mode is not
+compatible with passthrough. Keep your ordinary saved game progress.
+
+This app has a separate Dolphin user directory for each game. Pairing keys are
+saved in saves/<game-id>/User/Config/Dolphin.ini when the emulator exits normally.
+Close games normally; another game's first launch may require another SYNC.
+Do not delete these files while troubleshooting a connection.
+
+Some Realtek adapters need firmware that the bundled core downloads automatically
+on first use from the kernel-firmware GitLab project. Stay online for that first
+launch. The libretro core automatically accepts its firmware-download prompt.
+Downloaded files normally reside in:
+  saves/<game-id>/User/Load/Firmware/rtl_bt/
+This can require another download when first using a different game.
+
+The core checks firmware format/chip compatibility, but does not pin a download
+hash or run Defender. Our Defender scans for game imports and transfer packages
+do not cover this automatic firmware download. Do not interpret a successful
+game-import scan as a firmware scan. Official source used by the core:
+https://gitlab.com/kernel-firmware/linux-firmware/-/tree/main/rtl_bt
+
+IF THE REMOTES STILL ONLY BLINK
+
+Check the adapter's driver and hardware IDs, focus the game and tap F12 before
+SYNC, fit fresh batteries, and pair one remote at a time. Read the game's latest
+log for an unusable Bluetooth adapter or missing firmware error. If the game
+stops because no usable adapter was found, switching back to Standard Bluetooth
+allows normal launches while the dedicated adapter setup is corrected.
+
+No physical passthrough adapter or aftermarket remote has been validated in this
+development session. Four-player behavior, reconnection and motion accuracy
+remain hardware tests. An official Nintendo remote is a useful comparison if
+you can borrow one; aftermarket remotes are not required for passthrough.
+
+UPDATING AN EXISTING PERMANENT DRIVE
+
+A separate frontend-only update package will be provided for an already
+initialized MultiConsole drive. This feature uses the existing core and runtime;
+it does not require another game copy, Rust installation or core update. The
+dedicated adapter's manual Windows driver setup and any first-use Realtek
+firmware download remain separate requirements. Follow that update package's
+instructions so the drive's active saves/settings are retained.

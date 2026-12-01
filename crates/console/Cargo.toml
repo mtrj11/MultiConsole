@@ -1,0 +1,14 @@
+[package]
+name = "multiconsole"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+emulator-core = { path = "../emulator-core" }
+n64 = { path = "../n64" }
+frontend-core = { path = "../frontend-core" }
+
+[lints]
+workspace = true

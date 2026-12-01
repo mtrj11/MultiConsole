@@ -1,0 +1,23 @@
+[package]
+name = "multiconsole-desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+frontend-core = { path = "../frontend-core" }
+emulator-core = { path = "../emulator-core" }
+eframe = { version = "0.31.1", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
+rfd = "0.15"
+serde_json = "1"
+serde = { version = "1", features = ["derive"] }
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg"] }
+tempfile = "3"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
+
+[target.'cfg(windows)'.dependencies]
+sdl2 = { version = "=0.38.0", features = ["bundled", "static-link"] }
+
+[lints]
+workspace = true

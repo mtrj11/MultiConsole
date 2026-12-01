@@ -1,0 +1,76 @@
+MULTICONSOLE — FRIENDS BETA
+
+GET STARTED
+1. Extract the ZIP to a permanent folder on an NTFS or ReFS drive.
+2. Open Setup.exe and press Enter. Setup scans the files and installs the
+   Microsoft runtime if needed. Stay online and approve its Windows prompt.
+3. Use Launch.exe from then on. Keep the folder and drive letter unchanged.
+
+No Rust or Visual Studio installation is needed. Microsoft Defender must be
+available. Games, console keys, saves, accounts and pairing keys are not included.
+N64, GameCube, Wii, Wii U, GBA and GBC emulators are included. Other consoles
+need additional setup. Local play and joining require Windows 10/11 x64;
+hosting with game-only audio requires Windows 11 (build 20348 or newer).
+
+PLAY ON ONE PC
+1. Open Multiplayer > Local play and choose a game.
+2. Assign a saved profile and controller to each player. Use Map or edit
+   profiles to create or change a layout. Select Not playing for unused slots.
+3. Choose Save & play, then select the multiplayer mode inside the game.
+   For Wii, enable the remote slots you need, launch, then sync in player order.
+   Check each remote's player lights; use the HOME menu to reconnect if needed.
+
+JOIN A FRIEND
+1. Open Multiplayer. Choose LAN - same network or Online - Tailscale.
+2. Choose Join game. On LAN, enter the host's address.
+   Over the internet, install Tailscale on both PCs and sign in.
+   Friends can use different accounts. The host shares their PC in Tailscale;
+   accept that invitation, then refresh the connection in MultiConsole.
+   Tailscale runs beside the Windows clock, often under the ^ arrow. Use
+   Tailscale devices in the launcher to open the sharing page in your browser.
+3. Choose Pair with host once. Give the host the PIN shown in your launcher.
+4. Choose Join N64 / GameCube, or Join Wii lobby.
+
+Only the host needs the game. N64/GameCube allow one player per PC, up to four.
+Each guest can change their own keys under My keybinds. Click the game view
+to give it keyboard focus. The host streams only the game and its audio.
+
+HOST A GAME
+Add your own game from the Library. In Multiplayer, choose Host game, a game
+and its player slots. Allow LAN hosting on a trusted Private network, or select
+which Tailscale friends may connect. Approve new guests' pairing PINs.
+Do not forward router ports. Keep the launcher open while hosting.
+
+WII LOBBIES — EXPERIMENTAL
+Connect Wii Remotes on each PC, claim free player slots and assign each remote.
+Several players can use the same PC; the lobby supports four players total.
+The host starts the game when everyone is ready. Attach or remove a Nunchuk
+as needed; it stays with the same player and needs no separate pairing.
+For pointing, each display needs a powered sensor bar. DolphinBar: Mode 4.
+Real Remote Plus, Nunchuk motion and DolphinBar gameplay still need hardware
+testing. Synthetic input and local multi-client streaming tests have passed.
+
+CONTROLS
+Controls > Nintendo 64 or GameCube > New profile opens guided mapping.
+Save profile, assign it to a player, then Save player setup. Use Edit profile
+to change it later. Same-PC keyboard players need different keys, even with
+two physical keyboards. Controller numbers can change after reconnecting.
+
+IF SOMETHING FAILS
+Use Last session log for a game error, or Multiplayer > Setup and
+troubleshooting for connection checks. Rerun Setup.exe for runtime checks.
+Keep GPU drivers current using the manufacturer's app. A checksum or scan
+failure stops setup; obtain a fresh package instead of bypassing the check.
+Wii U controls and game-specific requirements are configured in Cemu.
+
+SHARING
+Send the original ZIP, not your initialized folder: that folder accumulates
+your saves, game files and connection identities. Keep the Source directory
+and bundled license notices with the software.
+
+UPDATES
+Open Settings > Check for updates. Private test releases require your GitHub
+account to be invited to the repository. Install the GitHub helper and sign in
+once under Private repository sign-in. Download an update, then choose Install
+& restart when ready. Downloads are verified and Defender-scanned. Games and
+saves are kept; close games and save your edits first. Nothing installs silently.

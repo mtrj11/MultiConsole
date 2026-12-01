@@ -1,0 +1,12 @@
+[package]
+name = "n64"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+emulator-core = { path = "../emulator-core" }
+
+[lints]
+workspace = true

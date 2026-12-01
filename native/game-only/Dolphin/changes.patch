@@ -1,0 +1,214 @@
+diff --git a/Source/Core/Common/Buffer.h b/Source/Core/Common/Buffer.h
+index 4b1aa8a..dc4a371 100644
+--- a/Source/Core/Common/Buffer.h
++++ b/Source/Core/Common/Buffer.h
+@@ -14,6 +14,10 @@ namespace Common
+ 
+ namespace detail
+ {
++// Stable function identity across libc++ exception-enabled/disabled targets.
++template <typename T>
++std::unique_ptr<T[]> MakeBuffer(std::size_t size) { return std::make_unique_for_overwrite<T[]>(size); }
++
+ template <auto MakeFunc>
+ class BufferBase final
+ {
+@@ -83,7 +87,7 @@ private:
+ }  // namespace detail
+ 
+ template <typename T>
+-using UniqueBuffer = detail::BufferBase<std::make_unique_for_overwrite<T[]>>;
++using UniqueBuffer = detail::BufferBase<detail::MakeBuffer<T>>;
+ 
+ // TODO: std::make_shared_for_overwrite requires GCC 12.1+
+ // template <typename T>
+diff --git a/Source/Core/Core/IOS/Network/Socket.cpp b/Source/Core/Core/IOS/Network/Socket.cpp
+index feb2579..4e2c010 100644
+--- a/Source/Core/Core/IOS/Network/Socket.cpp
++++ b/Source/Core/Core/IOS/Network/Socket.cpp
+@@ -754,7 +754,7 @@ WiiSocket::ConnectingState WiiSocket::GetConnectingState() const
+   Common::ScopeGuard guard([&state] { Common::RestoreNetworkErrorState(state); });
+ 
+ #ifdef _WIN32
+-  constexpr int (*get_errno)() = &WSAGetLastError;
++  const auto get_errno = &WSAGetLastError;
+ #else
+   constexpr int (*get_errno)() = []() { return errno; };
+ #endif
+diff --git a/Source/Core/DolphinLibretro/Input.cpp b/Source/Core/DolphinLibretro/Input.cpp
+index 4ced7bf..b205919 100644
+--- a/Source/Core/DolphinLibretro/Input.cpp
++++ b/Source/Core/DolphinLibretro/Input.cpp
+@@ -1,6 +1,7 @@
+ #include <algorithm>
+ #include <array>
+ #include <cassert>
++#include <cmath>
+ #include <string_view>
+ #include <utility>
+ #include <libretro.h>
+@@ -117,6 +118,9 @@ static bool s_sensor_init_pending = false;
+ static bool sensor_enabled[NUM_CONTROLLERS_FOR_SENSORS][SENSOR_COUNT] = {};
+ static bool s_sensor_registered[NUM_CONTROLLERS_FOR_SENSORS] = {};
+ static int port_max;
++static bool s_multiconsole_nunchuk = false;
++double g_nunchuk_pos[NUM_CONTROLLERS_FOR_SENSORS][3] = {};
++double g_nunchuk_neg[NUM_CONTROLLERS_FOR_SENSORS][3] = {};
+ double g_accel_pos[NUM_CONTROLLERS_FOR_SENSORS][3] = {}; // x, y, z
+ double g_accel_neg[NUM_CONTROLLERS_FOR_SENSORS][3] = {}; // x, y, z
+ double g_gyro_pos[NUM_CONTROLLERS_FOR_SENSORS][3] = {};  // x, y, z
+@@ -659,6 +663,8 @@ void InitSensors()
+     return;
+ 
+   s_sensor_init_pending = false;
++  unsigned bridge_version = 2;
++  s_multiconsole_nunchuk = environ_cb && environ_cb(RETRO_ENVIRONMENT_PRIVATE | 0x4d43, &bridge_version) && bridge_version == 2;
+ 
+   // sensors do not apply bluetooth passthrough
+   if (Config::Get(Config::MAIN_BLUETOOTH_PASSTHROUGH_ENABLED))
+@@ -732,6 +738,7 @@ void Shutdown()
+   }
+ 
+   s_sensor_init_pending = false;
++  s_multiconsole_nunchuk = false;
+ 
+ #if defined(__LIBUSB__)
+   GCAdapter::ResetRumble();
+@@ -791,6 +798,24 @@ void UpdateAccelerometer(unsigned port)
+ 
+   static const float G = 9.80665f;
+ 
++  if (s_multiconsole_nunchuk) {
++    if (port < 4 && wiimote_base_device(input_types[port]) == RETRO_DEVICE_WIIMOTE_NC) {
++      auto* wm = static_cast<WiimoteEmu::Wiimote*>(Wiimote::GetConfig()->GetController(port));
++      const auto lock = wm->GetStateLock();
++      auto* attachments = static_cast<ControllerEmu::Attachments*>(wm->GetWiimoteGroup(WiimoteEmu::WiimoteGroup::Attachments));
++      const auto desired = sensor_interface.get_sensor_input(port, 0x103) == 1.0f ? WiimoteEmu::ExtensionNumber::NUNCHUK : WiimoteEmu::ExtensionNumber::NONE;
++      if (attachments->GetSelectedAttachment() != desired) {
++        attachments->SetSelectedAttachment(desired);
++        INFO_LOG_FMT(BOOT, "MultiConsole attachment: player {} {}", port + 1, desired == WiimoteEmu::ExtensionNumber::NUNCHUK ? "Nunchuk connected" : "Nunchuk disconnected");
++      }
++    }
++    for (unsigned axis = 0; axis < 3; ++axis) {
++      float value = sensor_interface.get_sensor_input(port, 0x100 + axis);
++      if (!std::isfinite(value) || std::abs(value) > 16.0f) value = axis == 2 ? 1.0f : 0.0f;
++      g_nunchuk_pos[port][axis] = std::max(0.0f, value * G);
++      g_nunchuk_neg[port][axis] = std::max(0.0f, -value * G);
++    }
++  }
+   // read raw sensor values
+   float ax = sensor_interface.get_sensor_input(port, RETRO_SENSOR_ACCELEROMETER_X) * G;
+   float ay = sensor_interface.get_sensor_input(port, RETRO_SENSOR_ACCELEROMETER_Y) * G;
+@@ -1882,6 +1907,28 @@ void retro_set_controller_port_device_wii(unsigned port, unsigned device)
+     wmShake->SetControlExpression(2, bindMouse("R2", devMouse + ":Middle"));  // Wiimote shake Z
+   }
+ 
++  // MultiConsole's negotiated bridge carries independent motion for both hands.
++  // Apply after the Nunchuk button/stick branch, which otherwise skips remote IMU bindings.
++  if (device == RETRO_DEVICE_WIIMOTE_NC && Libretro::Input::s_multiconsole_nunchuk &&
++      Libretro::Input::sensor_enabled[port][SENSOR_ACCELEROMETER]) {
++    const auto sensor = Libretro::Input::GetQualifiedNameSensor(port);
++    auto* remote_accel = wm->GetWiimoteGroup(WiimoteGroup::IMUAccelerometer);
++    auto* remote_gyro = wm->GetWiimoteGroup(WiimoteGroup::IMUGyroscope);
++    auto* nc_accel = wm->GetNunchukGroup(NunchukGroup::IMUAccelerometer);
++    const char* acceleration[] = {"Z+", "Z-", "X+", "X-", "Y-", "Y+"};
++    const char* rotation[] = {"X-", "X+", "Y+", "Y-", "Z+", "Z-"};
++    for (unsigned i = 0; i < 6; ++i) {
++      remote_accel->SetControlExpression(i, "`" + sensor + ":Accel" + acceleration[i] + "`");
++      nc_accel->SetControlExpression(i, "`" + sensor + ":Nunchuk" + acceleration[i] + "`");
++      remote_gyro->SetControlExpression(i, Libretro::Input::sensor_enabled[port][SENSOR_GYRO] ?
++          "`" + sensor + ":Gyro" + rotation[i] + "`" : "");
++    }
++    for (unsigned i = 0; i < 3; ++i) {
++      wm->GetNunchukGroup(NunchukGroup::Shake)->SetControlExpression(i, "");
++      wm->GetWiimoteGroup(WiimoteGroup::Shake)->SetControlExpression(i, "");
++    }
++    INFO_LOG_FMT(BOOT, "MultiConsole independent Remote + Nunchuk motion: player {}", port + 1);
++  }
+   ControllerEmu::ControlGroup* wmOptions = wm->GetWiimoteGroup(WiimoteGroup::Options);
+   ControllerEmu::Attachments* wmExtension =
+       (ControllerEmu::Attachments*)wm->GetWiimoteGroup(WiimoteGroup::Attachments);
+@@ -1910,13 +1957,13 @@ void retro_set_controller_port_device_wii(unsigned port, unsigned device)
+   switch (device)
+   {
+   case RETRO_DEVICE_WIIMOTE:
+-    wmExtension->SetSelectedAttachment(ExtensionNumber::NONE);
++    wmExtension->SetSelectedAttachment(WiimoteEmu::ExtensionNumber::NONE);
+     Config::SetBaseOrCurrent(Config::GetInfoForWiimoteSource(port), WiimoteSource::Emulated);
+     WiimoteCommon::OnSourceChanged(port, WiimoteSource::Emulated);
+     break;
+ 
+   case RETRO_DEVICE_WIIMOTE_SW:
+-    wmExtension->SetSelectedAttachment(ExtensionNumber::NONE);
++    wmExtension->SetSelectedAttachment(WiimoteEmu::ExtensionNumber::NONE);
+     static_cast<ControllerEmu::NumericSetting<bool>*>(wmOptions->numeric_settings[3].get())
+       ->SetValue(true);  // Sideways Wiimote
+     Config::SetBaseOrCurrent(Config::GetInfoForWiimoteSource(port), WiimoteSource::Emulated);
+@@ -1924,14 +1971,14 @@ void retro_set_controller_port_device_wii(unsigned port, unsigned device)
+     break;
+ 
+   case RETRO_DEVICE_WIIMOTE_NC:
+-    wmExtension->SetSelectedAttachment(ExtensionNumber::NUNCHUK);
++    wmExtension->SetSelectedAttachment(Libretro::Input::s_multiconsole_nunchuk ? WiimoteEmu::ExtensionNumber::NONE : WiimoteEmu::ExtensionNumber::NUNCHUK);
+     Config::SetBaseOrCurrent(Config::GetInfoForWiimoteSource(port), WiimoteSource::Emulated);
+     WiimoteCommon::OnSourceChanged(port, WiimoteSource::Emulated);
+     break;
+ 
+   case RETRO_DEVICE_WIIMOTE_CC:
+   case RETRO_DEVICE_WIIMOTE_CC_PRO:
+-    wmExtension->SetSelectedAttachment(ExtensionNumber::CLASSIC);
++    wmExtension->SetSelectedAttachment(WiimoteEmu::ExtensionNumber::CLASSIC);
+     Config::SetBaseOrCurrent(Config::GetInfoForWiimoteSource(port), WiimoteSource::Emulated);
+     WiimoteCommon::OnSourceChanged(port, WiimoteSource::Emulated);
+     break;
+diff --git a/Source/Core/DolphinLibretro/Input.h b/Source/Core/DolphinLibretro/Input.h
+index ec40f3c..0225b2a 100644
+--- a/Source/Core/DolphinLibretro/Input.h
++++ b/Source/Core/DolphinLibretro/Input.h
+@@ -40,6 +40,8 @@ namespace Input
+ constexpr std::string_view source = "Libretro";
+ extern double g_accel_pos[NUM_CONTROLLERS_FOR_SENSORS][3];
+ extern double g_accel_neg[NUM_CONTROLLERS_FOR_SENSORS][3];
++extern double g_nunchuk_pos[NUM_CONTROLLERS_FOR_SENSORS][3];
++extern double g_nunchuk_neg[NUM_CONTROLLERS_FOR_SENSORS][3];
+ extern double g_gyro_pos[NUM_CONTROLLERS_FOR_SENSORS][3];
+ extern double g_gyro_neg[NUM_CONTROLLERS_FOR_SENSORS][3];
+ // Where the VR controller points, as one-sided -1..1 pairs: right, left, down, up.
+@@ -106,6 +108,12 @@ public:
+     AddInput(new ScalarInput("AccelY-", &Libretro::Input::g_accel_neg[m_port][1]));
+     AddInput(new ScalarInput("AccelZ+", &Libretro::Input::g_accel_pos[m_port][2]));
+     AddInput(new ScalarInput("AccelZ-", &Libretro::Input::g_accel_neg[m_port][2]));
++    AddInput(new ScalarInput("NunchukX+", &Libretro::Input::g_nunchuk_pos[m_port][0]));
++    AddInput(new ScalarInput("NunchukX-", &Libretro::Input::g_nunchuk_neg[m_port][0]));
++    AddInput(new ScalarInput("NunchukY+", &Libretro::Input::g_nunchuk_pos[m_port][1]));
++    AddInput(new ScalarInput("NunchukY-", &Libretro::Input::g_nunchuk_neg[m_port][1]));
++    AddInput(new ScalarInput("NunchukZ+", &Libretro::Input::g_nunchuk_pos[m_port][2]));
++    AddInput(new ScalarInput("NunchukZ-", &Libretro::Input::g_nunchuk_neg[m_port][2]));
+     AddInput(new ScalarInput("PointRight", &Libretro::Input::g_point[m_port][0]));
+     AddInput(new ScalarInput("PointLeft", &Libretro::Input::g_point[m_port][1]));
+     AddInput(new ScalarInput("PointDown", &Libretro::Input::g_point[m_port][2]));
+diff --git a/Source/Core/VideoBackends/D3D/D3DBoundingBox.cpp b/Source/Core/VideoBackends/D3D/D3DBoundingBox.cpp
+index 049d090..51a1372 100644
+--- a/Source/Core/VideoBackends/D3D/D3DBoundingBox.cpp
++++ b/Source/Core/VideoBackends/D3D/D3DBoundingBox.cpp
+@@ -90,7 +90,7 @@ std::vector<BBoxType> D3DBoundingBox::Read(u32 index, u32 length)
+ 
+ void D3DBoundingBox::Write(u32 index, std::span<const BBoxType> values)
+ {
+-  D3D11_BOX box{index * sizeof(BBoxType),
++  D3D11_BOX box{static_cast<UINT>(index * sizeof(BBoxType)),
+                 0,
+                 0,
+                 static_cast<u32>((index + values.size()) * sizeof(BBoxType)),
+diff --git a/Source/Core/VideoCommon/Assets/CustomTextureData.h b/Source/Core/VideoCommon/Assets/CustomTextureData.h
+index 048ee95..4ddc77f 100644
+--- a/Source/Core/VideoCommon/Assets/CustomTextureData.h
++++ b/Source/Core/VideoCommon/Assets/CustomTextureData.h
+@@ -2,6 +2,7 @@
+ // SPDX-License-Identifier: GPL-2.0-or-later
+ 
+ #pragma once
++#include <vector>
+ 
+ #include <span>
+ #include <string>

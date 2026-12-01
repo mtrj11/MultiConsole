@@ -1,0 +1,197 @@
+diff --git a/gfx/drivers/gl3.c b/gfx/drivers/gl3.c
+index 6c88ce0..474931c 100644
+--- a/gfx/drivers/gl3.c
++++ b/gfx/drivers/gl3.c
+@@ -44,6 +44,7 @@
+ 
+ #include "../../retroarch.h"
+ #include "../../verbosity.h"
++#include "multiconsole_frame.h"
+ 
+ #ifdef HAVE_THREADS
+ #include "../video_thread_wrapper.h"
+@@ -1399,7 +1400,7 @@ static void gl3_pbo_async_readback(gl3_t *gl)
+    glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    glPixelStorei(GL_PACK_ROW_LENGTH, 0);
+ #ifndef HAVE_OPENGLES
+-   glReadBuffer(GL_BACK);
++   glReadBuffer(mc_frame.enabled ? GL_COLOR_ATTACHMENT0 : GL_BACK);
+ #endif
+    if (gl->pbo_readback_index >= GL_CORE_NUM_PBOS)
+       gl->pbo_readback_index = 0;
+@@ -1702,6 +1703,7 @@ static void gl3_destroy_resources(gl3_t *gl)
+    gl3_deinit_fences(gl);
+    gl3_deinit_pbo_readback(gl);
+    gl3_deinit_hw_render(gl);
++   mc_frame_gpu_free();
+ }
+ 
+ static bool gl3_init_hw_render(gl3_t *gl, unsigned width, unsigned height)
+@@ -3694,7 +3696,7 @@ static void gl3_renderchain_render(
+    fbo_tex_info_cnt++;
+ 
+    /* Render our FBO texture to back buffer. */
+-   glBindFramebuffer(GL_FRAMEBUFFER, 0);
++   glBindFramebuffer(GL_FRAMEBUFFER, mc_frame.enabled ? mc_frame.fbo : 0);
+ 
+    gl->chain.shader->use(gl, gl->chain.shader_data,
+          gl->chain.num_fbo_passes + 1, true);
+@@ -3780,6 +3782,15 @@ static bool gl3_frame(void *data, const void *frame,
+       gl->ctx_driver->bind_hw_render(gl->ctx_data, false);
+    glBindVertexArray(gl->vao);
+ 
++   if (!mc_frame.initialized) mc_frame_init();
++   if (mc_frame.enabled)
++   {
++      width = gl->video_width = MC_FRAME_WIDTH;
++      height = gl->video_height = MC_FRAME_HEIGHT;
++      glBindFramebuffer(GL_FRAMEBUFFER, mc_frame.fbo);
++      gl3_set_viewport(gl, width, height, false, true);
++   }
++
+    if (gl->chain.active)
+       gl->chain.shader->use(gl, gl->chain.shader_data, 1, true);
+ 
+@@ -3933,7 +3944,7 @@ static bool gl3_frame(void *data, const void *frame,
+       {
+          if (gl->chain.num_fbo_passes == 0)
+          {
+-            glBindFramebuffer(GL_FRAMEBUFFER, 0);
++            glBindFramebuffer(GL_FRAMEBUFFER, mc_frame.enabled ? mc_frame.fbo : 0);
+             gl3_set_viewport(gl, width, height, false, true);
+          }
+ 
+@@ -4097,7 +4108,7 @@ static bool gl3_frame(void *data, const void *frame,
+       gl3_filter_chain_build_offscreen_passes(filter_chain,
+             &gl->filter_chain_vp);
+ 
+-      glBindFramebuffer(GL_FRAMEBUFFER, 0);
++      glBindFramebuffer(GL_FRAMEBUFFER, mc_frame.enabled ? mc_frame.fbo : 0);
+       glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+       glClear(GL_COLOR_BUFFER_BIT);
+       gl3_filter_chain_build_viewport_pass(filter_chain,
+@@ -4109,6 +4120,9 @@ static bool gl3_frame(void *data, const void *frame,
+    }
+ #endif /* HAVE_SLANG */
+ 
++   /* Shader helpers restore FBO0 after drawing; overlays belong to our FBO too. */
++   if (mc_frame.enabled) glBindFramebuffer(GL_FRAMEBUFFER, mc_frame.fbo);
++
+ #ifdef HAVE_OVERLAY
+    if ((gl->flags & GL3_FLAG_OVERLAY_ENABLE) && overlay_behind_menu)
+       gl3_render_overlay(gl, width, height);
+@@ -4158,7 +4172,7 @@ static bool gl3_frame(void *data, const void *frame,
+       glPixelStorei(GL_PACK_ROW_LENGTH, 0);
+       glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+ #ifndef HAVE_OPENGLES
+-      glReadBuffer(GL_BACK);
++      glReadBuffer(mc_frame.enabled ? GL_COLOR_ATTACHMENT0 : GL_BACK);
+ #endif
+       glReadPixels(
+             (gl->vp.x > 0) ? gl->vp.x : 0,
+@@ -4177,6 +4191,7 @@ static bool gl3_frame(void *data, const void *frame,
+          gl3_pbo_async_readback(gl);
+    }
+ 
++   mc_frame_present(video_info->width, video_info->height);
+    if (gl->ctx_driver->swap_buffers)
+       gl->ctx_driver->swap_buffers(gl->ctx_data);
+ 
+diff --git a/gfx/drivers_context/wgl_ctx.c b/gfx/drivers_context/wgl_ctx.c
+index 1930148..0aa03ec 100644
+--- a/gfx/drivers_context/wgl_ctx.c
++++ b/gfx/drivers_context/wgl_ctx.c
+@@ -491,6 +491,9 @@ static void gfx_ctx_wgl_swap_interval(void *data, int interval)
+ 
+ static void gfx_ctx_wgl_swap_buffers(void *data)
+ {
++   /* Offscreen LAN rendering continues without a minimized window's swapchain. */
++   if (getenv("MULTICONSOLE_GAME_INPUT_PIPE") && IsIconic(win32_get_window()))
++      return;
+    switch (win32_api)
+    {
+       case GFX_CTX_OPENGL_API:
+diff --git a/input/input_driver.c b/input/input_driver.c
+index beba85e..6ee50d1 100644
+--- a/input/input_driver.c
++++ b/input/input_driver.c
+@@ -4498,9 +4498,16 @@ void input_mapper_reset(void *data)
+  *
+  * @return true if the sensor state has been successfully set
+  **/
++#ifdef _WIN32
++static int mc_pipe_sensor_port(unsigned port);
++static float mc_pipe_sensor(unsigned port,unsigned id);
++#endif
+ bool input_set_sensor_state(unsigned port,
+       enum retro_sensor_action action, unsigned rate)
+ {
++#ifdef _WIN32
++   if (mc_pipe_sensor_port(port)) return action <= RETRO_SENSOR_GYROSCOPE_DISABLE;
++#endif
+    bool input_sensors_enable   = config_get_ptr()->bools.input_sensors_enable;
+    return input_driver_set_sensor(
+       port, input_sensors_enable, action, rate);
+@@ -4546,6 +4553,9 @@ void joypad_driver_reinit(void *data, const char *joypad_driver_name)
+  **/
+ float input_get_sensor_state(unsigned port, unsigned id)
+ {
++#ifdef _WIN32
++   if (mc_pipe_sensor_port(port)) return mc_pipe_sensor(port,id);
++#endif
+    settings_t *settings      = config_get_ptr();
+    bool input_sensors_enable = settings->bools.input_sensors_enable;
+    float sensitivity         = 1.0f;
+@@ -6013,6 +6023,8 @@ static void input_keys_pressed(
+       input_st->input_hotkey_block_counter = 0;
+ }
+ 
++#include "multiconsole_pipe.h"
++
+ void input_driver_poll(void)
+ {
+    size_t i, j;
+@@ -6031,6 +6043,10 @@ void input_driver_poll(void)
+    bool input_remap_binds_enable  = settings->bools.input_remap_binds_enable;
+    float input_axis_threshold     = settings->floats.input_axis_threshold;
+    uint8_t max_users              = (uint8_t)settings->uints.input_max_users;
++#ifdef _WIN32
++   if (!mc_pipe.initialized) mc_pipe_init();
++   if (mc_pipe.enabled) mc_pipe_poll();
++#endif
+ 
+    if (joypad && joypad->poll)
+       joypad->poll();
+@@ -6486,6 +6502,9 @@ int16_t input_driver_state_wrapper(unsigned port, unsigned device,
+       *input_st                = &input_driver_st;
+    settings_t *settings        = config_get_ptr();
+    int16_t result              = 0;
++#ifdef _WIN32
++   if (mc_pipe_state(port, device, idx, id, &result)) return result;
++#endif
+ #ifdef HAVE_BSV_MOVIE
+    if (BSV_MOVIE_IS_PLAYBACK_ON())
+      return bsv_movie_read_state(input_st, port, device, idx, id);
+diff --git a/runloop.c b/runloop.c
+index 679517b..626db99 100644
+--- a/runloop.c
++++ b/runloop.c
+@@ -2527,6 +2527,18 @@ bool runloop_environment_cb(unsigned cmd, void *data)
+          break;
+       }
+ 
++      /* Private, versioned MultiConsole extension: sensor IDs 0x100..0x102
++       * expose that player's Nunchuk acceleration in g, independently of the remote. */
++      case RETRO_ENVIRONMENT_PRIVATE | 0x4d43:
++      {
++#ifdef _WIN32
++         const char *mask = getenv("MULTICONSOLE_WII_MASK");
++         if (!data || *(unsigned*)data != 2 || !mask || !(strtoul(mask, NULL, 10) & 15)) return false;
++         return true;
++#else
++         return false;
++#endif
++      }
+       case RETRO_ENVIRONMENT_GET_SENSOR_INTERFACE:
+       {
+          settings_t *settings                 = config_get_ptr();

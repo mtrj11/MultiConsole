@@ -1,0 +1,17 @@
+diff --git a/server_http.hpp b/server_http.hpp
+index baace86..5bdc1ca 100644
+--- a/server_http.hpp
++++ b/server_http.hpp
+@@ -241,6 +241,12 @@ namespace SimpleWeb {
+     public:
+       std::string method, path, query_string, http_version;
+ 
++      /// Access this request's retained connection during its handler, for TLS peer identity.
++      socket_type *connection_socket() const noexcept {
++        auto retained = connection.lock();
++        return retained ? retained->socket.get() : nullptr;
++      }
++
+       Content content;
+ 
+       CaseInsensitiveMultimap header;

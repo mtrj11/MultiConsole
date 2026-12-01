@@ -1,0 +1,989 @@
+//! Wii semantic input over the stream's existing mutually authenticated TLS pairing.
+//! Four slots belong to explicit (PC, device) pairs. No OS input injection.
+use crate::{remote_play::HostApi, Result};
+use serde::{Deserialize, Serialize};
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    path::Path,
+    process::{Child, Command, Stdio},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Setup {
+    pub local: [bool; 4],
+    pub nunchuk: [bool; 4],
+}
+impl Default for Setup {
+    fn default() -> Self {
+        Self {
+            local: [true, false, false, false],
+            nunchuk: [false; 4],
+        }
+    }
+}
+impl Setup {
+    pub fn mask(players: u8) -> u8 {
+        if (2..=4).contains(&players) {
+            (1 << players) - 1
+        } else {
+            0
+        }
+    }
+    pub fn local_mask(&self, players: u8) -> u8 {
+        Self::mask(players)
+            & self
+                .local
+                .iter()
+                .enumerate()
+                .fold(0, |m, (i, b)| m | ((*b as u8) << i))
+    }
+    pub fn nunchuk_mask(&self, players: u8) -> u8 {
+        Self::mask(players)
+            & self
+                .nunchuk
+                .iter()
+                .enumerate()
+                .fold(0, |m, (i, b)| m | ((*b as u8) << i))
+    }
+    pub fn validate(&self, players: u8) -> Result<()> {
+        let mask = Self::mask(players);
+        if mask == 0 || self.local_mask(players) == mask {
+            return Err("Choose 2–4 players, with at least one slot for a friend.".into());
+        }
+        Ok(())
+    }
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Assignment {
+    pub uuid: String,
+    pub device: String,
+}
+#[derive(Clone, Debug, Deserialize)]
+pub struct Device {
+    pub uuid: String,
+    pub device: String,
+    pub fresh: bool,
+    pub gyro: bool,
+    pub nunchuk: bool,
+    pub nunchuk_motion: bool,
+}
+#[derive(Clone, Debug, Deserialize)]
+pub struct RoomSlot {
+    pub uuid: String,
+    pub device: String,
+    pub nunchuk: bool,
+    pub ready: bool,
+}
+#[derive(Clone, Debug, Deserialize)]
+pub struct Room {
+    pub v: u8,
+    pub session: String,
+    pub revision: u64,
+    pub phase: String,
+    pub mask: u8,
+    pub you: String,
+    pub ticket: String,
+    pub slots: [RoomSlot; 4],
+    pub clients: u8,
+}
+impl Room {
+    pub fn request(&self, action: &str) -> serde_json::Value {
+        if self.you == "@host" {
+            serde_json::json!({"action":action})
+        } else {
+            serde_json::json!({"action":action,"session":self.session,"ticket":self.ticket})
+        }
+    }
+    pub fn claim(
+        &self,
+        player: usize,
+        device: &str,
+        nunchuk: bool,
+        release: bool,
+    ) -> serde_json::Value {
+        let mut body = self.request("claim");
+        body["revision"] = self.revision.into();
+        body["player"] = (player + 1).into();
+        body["device"] = device.into();
+        body["nunchuk"] = nunchuk.into();
+        body["release"] = release.into();
+        body
+    }
+    pub fn setup(&self) -> Setup {
+        Setup {
+            local: std::array::from_fn(|i| self.slots[i].uuid == "@host"),
+            nunchuk: std::array::from_fn(|i| self.slots[i].nunchuk),
+        }
+    }
+}
+#[derive(Clone, Debug, Deserialize)]
+pub struct Lobby {
+    pub slots: [Assignment; 4],
+    pub devices: Vec<Device>,
+    pub mask: u8,
+}
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Assigned {
+    device: String,
+    player: u8,
+    nunchuk: bool,
+}
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Lease {
+    v: u8,
+    session: String,
+    epoch: u64,
+    assignments: Vec<Assigned>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Sample {
+    pub device: String,
+    pub sequence: u64,
+    pub age_ms: u32,
+    pub buttons: u16,
+    pub accel_valid: bool,
+    pub gyro_valid: bool,
+    pub accel: [f32; 3],           // gravity units, remote axes
+    pub gyro: [f32; 3],            // radians/sec, remote axes
+    pub ir: [Option<[f32; 2]>; 4], // raw sensor view 0..1, absent object = None
+    pub stick: [f32; 2],
+    pub nunchuk_buttons: u8,
+    pub nunchuk_connected: bool,
+    pub nunchuk_age_ms: u32,
+    pub nunchuk_accel_valid: bool,
+    pub nunchuk_accel: [f32; 3], // gravity units, independent of the Remote
+}
+impl Sample {
+    pub fn validate(&self) -> Result<()> {
+        if !(16..=64).contains(&self.device.len())
+            || !self
+                .device
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            || self.age_ms > 60000
+            || self.buttons & !0x1f9f != 0
+            || self.nunchuk_buttons > 3
+            || self.nunchuk_age_ms > 60000
+            || (self.nunchuk_accel_valid && !self.nunchuk_connected)
+            || !self
+                .nunchuk_accel
+                .iter()
+                .all(|v| v.is_finite() && v.abs() <= 16.0)
+            || !self.accel.iter().all(|v| v.is_finite() && v.abs() <= 16.0)
+            || !self.gyro.iter().all(|v| v.is_finite() && v.abs() <= 40.0)
+            || !self.stick.iter().all(|v| v.is_finite() && v.abs() <= 1.0)
+            || !self
+                .ir
+                .iter()
+                .flatten()
+                .flatten()
+                .all(|v| v.is_finite() && (0.0..=1.0).contains(v))
+        {
+            return Err("Invalid Wii controller sample; input was not sent.".into());
+        }
+        Ok(())
+    }
+}
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Snapshot {
+    pub samples: Vec<Sample>,
+    pub status: String,
+}
+#[derive(Clone)]
+pub enum Endpoint {
+    Host(HostApi),
+    Guest {
+        client: reqwest::blocking::Client,
+        address: String,
+    },
+}
+impl Endpoint {
+    pub fn guest(home: &Path, address: &str) -> Result<Self> {
+        let (client, address) = crate::guest_keyboard::paired_client(home, address)?;
+        Ok(Self::Guest { client, address })
+    }
+    pub fn room(&self, body: serde_json::Value) -> Result<Room> {
+        let value = self.request_path("room", Some(body))?;
+        if value["unsupported"] == true {
+            return Err("This host has no pre-game Wii lobby. Use Join running game, or ask the host to open a Wii lobby.".into());
+        }
+        let room: Room = serde_json::from_value(value)
+            .map_err(|_| "Incompatible lobby update. Install the same update on both PCs.")?;
+        if room.v != 1 || room.slots.len() != 4 || room.mask > 15 {
+            return Err("Invalid lobby response.".into());
+        }
+        Ok(room)
+    }
+    pub fn leave(&self, room: &Room) -> Result<()> {
+        self.request_path("room", Some(room.request("leave")))?;
+        Ok(())
+    }
+    fn request(&self, body: Option<serde_json::Value>) -> Result<serde_json::Value> {
+        self.request_path("wii", body)
+    }
+    fn request_path(
+        &self,
+        path: &str,
+        body: Option<serde_json::Value>,
+    ) -> Result<serde_json::Value> {
+        match self {
+            Self::Host(api) => api.request(&format!("multiconsole/{path}"), body),
+            Self::Guest { client, address } => {
+                // The worker rechecks membership periodically; TLS pins every request.
+                let url = format!("https://{address}:47984/multiconsole/{path}");
+                let request = if let Some(body) = body {
+                    client.post(url).json(&body)
+                } else {
+                    client.get(url)
+                };
+                let response = request
+                    .timeout(Duration::from_millis(700))
+                    .send()
+                    .and_then(|r| r.error_for_status())
+                    .map_err(|e| format!("Wii link: {e}"))?;
+                let mut bytes = Vec::new();
+                response
+                    .take(4097)
+                    .read_to_end(&mut bytes)
+                    .map_err(|e| e.to_string())?;
+                if bytes.len() > 4096 {
+                    return Err("Wii host response exceeds the limit.".into());
+                }
+                serde_json::from_slice(&bytes).map_err(|e| e.to_string())
+            }
+        }
+    }
+}
+pub struct Provider {
+    child: Child,
+    #[cfg(windows)]
+    guard: Option<job_limits::Guard>,
+    stop: Arc<AtomicBool>,
+    worker: Option<JoinHandle<()>>,
+    snapshot: Arc<Mutex<(Snapshot, Instant)>>,
+    status: Arc<Mutex<String>>,
+}
+impl Provider {
+    pub fn start(home: &Path, endpoint: Endpoint) -> Result<Self> {
+        crate::remote_play::verify_game_only(home)?;
+        let executable = crate::remote_play::runtime_root(home).join("GameOnly/wii-input.exe");
+        let mut command = Command::new(&executable);
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000);
+        }
+        #[cfg(windows)]
+        let (mut child, guard) = job_limits::Limits::new()
+            .spawn(&mut command)
+            .map_err(|e| format!("Cannot start Wii controller connection: {e}"))?;
+        #[cfg(not(windows))]
+        let mut child = command
+            .spawn()
+            .map_err(|e| format!("Cannot start Wii controller connection: {e}"))?;
+        let stdout = child.stdout.take().ok_or("Wii helper has no output pipe")?;
+        let mut stdin = child.stdin.take().ok_or("Wii helper has no control pipe")?;
+        let snapshot = Arc::new(Mutex::new((Snapshot::default(), Instant::now())));
+        let reader_snapshot = snapshot.clone();
+        thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            loop {
+                let mut line = String::new();
+                let Ok(n) = reader.by_ref().take(16385).read_line(&mut line) else {
+                    break;
+                };
+                if n == 0 || n > 16384 || !line.ends_with('\n') {
+                    break;
+                }
+                let Ok(value) = serde_json::from_str::<Snapshot>(&line) else {
+                    break;
+                };
+                if value.samples.len() > 4
+                    || value.status.len() > 512
+                    || value.samples.iter().any(|s| s.validate().is_err())
+                {
+                    break;
+                }
+                if let Ok(mut state) = reader_snapshot.lock() {
+                    *state = (value, Instant::now());
+                }
+            }
+            if let Ok(mut state) = reader_snapshot.lock() {
+                state.0.samples.clear();
+                state.0.status =
+                    "Controller helper stopped. Reconnect controllers to try again.".into();
+            }
+        });
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        let state = snapshot.clone();
+        let status = Arc::new(Mutex::new("Waiting for the Wii lobby…".into()));
+        let message = status.clone();
+        let worker = thread::spawn(move || {
+            let mut lease: Option<Lease> = None;
+            let mut seq = 0u64;
+            let mut refreshed = Instant::now();
+            let mut last_leds = String::new();
+            let mut peer_checked = Instant::now();
+            while !flag.load(Ordering::Relaxed) {
+                let result = (|| -> Result<()> {
+                    if peer_checked.elapsed() > Duration::from_secs(5) {
+                        if let Endpoint::Guest { address, .. } = &endpoint {
+                            crate::remote_play::peer_address(address)?;
+                        }
+                        peer_checked = Instant::now();
+                    }
+                    if lease.is_none() || refreshed.elapsed() > Duration::from_secs(1) {
+                        let new: Lease =
+                            serde_json::from_value(endpoint.request(None)?).map_err(|_| {
+                                "Join the host's Wii lobby before connecting controllers."
+                            })?;
+                        if new.v != 2
+                            || new.session.len() != 32
+                            || !new.session.bytes().all(|b| b.is_ascii_hexdigit())
+                            || new.assignments.len() > 4
+                            || new
+                                .assignments
+                                .iter()
+                                .any(|a| a.player < 1 || a.player > 4 || a.device.len() > 64)
+                        {
+                            return Err("Wii versions do not match. Install the same update on both PCs, then reconnect.".into());
+                        }
+                        if lease
+                            .as_ref()
+                            .is_none_or(|old| old.epoch != new.epoch || old.session != new.session)
+                        {
+                            seq = 0;
+                        }
+                        let leds: std::collections::BTreeMap<_, _> = new
+                            .assignments
+                            .iter()
+                            .map(|a| (a.device.clone(), 1u8 << (a.player - 1)))
+                            .collect();
+                        let nunchuk: std::collections::BTreeMap<_, _> = new
+                            .assignments
+                            .iter()
+                            .map(|a| (a.device.clone(), a.nunchuk))
+                            .collect();
+                        let line = serde_json::json!({"leds":leds,"nunchuk":nunchuk}).to_string();
+                        if line != last_leds {
+                            writeln!(stdin, "{line}").map_err(|_| "Wii helper stopped")?;
+                            last_leds = line;
+                        }
+                        lease = Some(new);
+                        refreshed = Instant::now();
+                    }
+                    let (mut value, at) = state
+                        .lock()
+                        .map_err(|_| "Wii input state unavailable")?
+                        .clone();
+                    let elapsed = at.elapsed().as_millis().min(60000) as u32;
+                    for s in &mut value.samples {
+                        s.age_ms = s.age_ms.saturating_add(elapsed).min(60000);
+                        s.nunchuk_age_ms = s.nunchuk_age_ms.saturating_add(elapsed).min(60000);
+                    }
+                    if elapsed > 250 {
+                        value.samples.clear();
+                    }
+                    seq = seq.checked_add(1).ok_or("Wii session sequence exhausted")?;
+                    let current = lease.as_ref().ok_or("No Wii lease")?;
+                    endpoint.request(Some(serde_json::json!({"v":2,"session":current.session,"epoch":current.epoch,"sequence":seq,"samples":value.samples})))?;
+                    Ok(())
+                })();
+                if let Ok(mut message) = message.lock() {
+                    *message = match &result {
+                        Ok(()) => {
+                            let assigned = lease
+                                .as_ref()
+                                .map(|l| {
+                                    l.assignments
+                                        .iter()
+                                        .map(|a| {
+                                            format!(
+                                                "{} → Player {}",
+                                                a.device.chars().take(8).collect::<String>(),
+                                                a.player
+                                            )
+                                        })
+                                        .collect::<Vec<_>>()
+                                        .join(" · ")
+                                })
+                                .unwrap_or_default();
+                            if assigned.is_empty() {
+                                "Wii input connected. Choose a free player slot below and assign your remote."
+                                    .into()
+                            } else {
+                                assigned
+                            }
+                        }
+                        Err(e) => e.clone(),
+                    };
+                }
+                if result.is_err() {
+                    lease = None;
+                }
+                for _ in 0..if result.is_ok() { 2 } else { 50 } {
+                    if flag.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                }
+            }
+            if let Some(lease) = lease {
+                let _=endpoint.request(Some(serde_json::json!({"v":2,"session":lease.session,"epoch":lease.epoch,"sequence":seq.saturating_add(1),"samples":[]})));
+            }
+        });
+        Ok(Self {
+            child,
+            #[cfg(windows)]
+            guard: Some(guard),
+            stop,
+            worker: Some(worker),
+            snapshot,
+            status,
+        })
+    }
+    pub fn snapshot(&self) -> Snapshot {
+        self.snapshot
+            .lock()
+            .map(|s| {
+                let mut value = s.0.clone();
+                let age = s.1.elapsed().as_millis().min(60000) as u32;
+                for sample in &mut value.samples {
+                    sample.age_ms = sample.age_ms.saturating_add(age).min(60000);
+                    sample.nunchuk_age_ms = sample.nunchuk_age_ms.saturating_add(age).min(60000);
+                }
+                value
+            })
+            .unwrap_or_default()
+    }
+    pub fn status(&self) -> String {
+        self.status.lock().map(|s| s.clone()).unwrap_or_default()
+    }
+}
+impl Drop for Provider {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        #[cfg(windows)]
+        self.guard.take();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    #[cfg(windows)]
+    #[ignore = "Runs scanned host and three separately paired Moonlight clients. Set MULTICONSOLE_WII_TEST_HOME; prepare local/wii-lobby-guest-0..2"]
+    fn three_authenticated_guests_join_before_game() {
+        use crate::{multiplayer::LobbyOptions, remote_play};
+        use std::path::PathBuf;
+        let source = PathBuf::from(std::env::var_os("MULTICONSOLE_WII_TEST_HOME").unwrap());
+        let options = LobbyOptions {
+            players: 4,
+            manual_limit: Some(4),
+            wii: Some(Setup::default()),
+            ..Default::default()
+        };
+        let host = remote_play::Host::open_room(&source, options).unwrap();
+        let address = remote_play::local_address().unwrap().to_string();
+        let mut guests = Vec::new();
+        for i in 0..3 {
+            let home = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join(format!("../../local/wii-lobby-guest-{i}"));
+            let cached = Endpoint::guest(&home, &address)
+                .and_then(|e| e.room(serde_json::json!({"action":"join"})).map(|r| (e, r)));
+            let (endpoint, room) = if let Ok(joined) = cached {
+                joined
+            } else {
+                let pin = remote_play::new_pin().unwrap();
+                let viewer = remote_play::client(&home, &address, Some(&pin), false).unwrap();
+                let until = Instant::now() + Duration::from_secs(20);
+                let pairing = loop {
+                    for (endpoint, room) in &mut guests {
+                        let e: &Endpoint = endpoint;
+                        let r: &mut Room = room;
+                        *r = e.room(r.request("poll")).unwrap();
+                    }
+                    if let Some(p) = host.api.pairings().unwrap().into_iter().next() {
+                        break p;
+                    }
+                    assert!(Instant::now() < until, "No pairing request");
+                    thread::sleep(Duration::from_millis(100));
+                };
+                host.api.approve(&pairing, &pin).unwrap();
+                thread::sleep(Duration::from_millis(500));
+                drop(viewer);
+                let endpoint = Endpoint::guest(&home, &address).unwrap();
+                let room = endpoint.room(serde_json::json!({"action":"join"})).unwrap();
+                (endpoint, room)
+            };
+            assert_eq!(room.phase, "waiting");
+            assert_eq!(room.clients, i + 1);
+            // Both GameStream entry points reject streaming before a game exists.
+            if let Endpoint::Guest { client, address } = &endpoint {
+                for path in ["launch", "resume"] {
+                    assert_eq!(
+                        client
+                            .get(format!("https://{address}:47984/{path}"))
+                            .send()
+                            .unwrap()
+                            .status()
+                            .as_u16(),
+                        409
+                    );
+                }
+            }
+            guests.push((endpoint, room));
+        }
+        assert!(!host.api.lobby().unwrap().capture_alive);
+        let h = Endpoint::Host(host.api.clone());
+        let provider = Provider::start(&source, h.clone()).unwrap();
+        let until = Instant::now() + Duration::from_secs(8);
+        while !provider.status().starts_with("Wii input connected.") {
+            for (e, r) in &mut guests {
+                *r = e.room(r.request("poll")).unwrap();
+            }
+            assert!(Instant::now() < until, "{}", provider.status());
+            thread::sleep(Duration::from_millis(50));
+        }
+        drop(provider);
+        for (i, (endpoint, room)) in guests.iter_mut().enumerate() {
+            *room = endpoint.room(room.request("poll")).unwrap();
+            let device = format!("{:064x}", i + 1);
+            let sample = Sample {
+                device: device.clone(),
+                sequence: 1,
+                age_ms: 0,
+                buttons: 8,
+                accel_valid: true,
+                gyro_valid: true,
+                accel: [0., 0., 1.],
+                gyro: [0.; 3],
+                ir: [None; 4],
+                stick: [0.; 2],
+                nunchuk_buttons: 0,
+                nunchuk_connected: false,
+                nunchuk_age_ms: 60000,
+                nunchuk_accel_valid: false,
+                nunchuk_accel: [0., 0., 1.],
+            };
+            let lease: Lease = serde_json::from_value(endpoint.request(None).unwrap()).unwrap();
+            endpoint.request(Some(serde_json::json!({"v":2,"session":lease.session,"epoch":lease.epoch,"sequence":1u64,"samples":[sample]}))).unwrap();
+            *room = endpoint
+                .room(room.claim(i + 1, &device, true, false))
+                .unwrap();
+            let assigned: Lease = serde_json::from_value(endpoint.request(None).unwrap()).unwrap();
+            assert_eq!(assigned.assignments[0].player, i as u8 + 2);
+            assert_eq!(assigned.assignments[0].device, device);
+        }
+        let room = host.api.room(None).unwrap();
+        assert_eq!(room.clients, 3);
+        for slot in room.slots.iter().skip(1) {
+            assert!(!slot.uuid.is_empty());
+        }
+        assert!(h
+            .room({
+                let mut r = room.request("start");
+                r["revision"] = room.revision.into();
+                r
+            })
+            .is_err());
+        // Start from this real waiting room using synthetic, independently owned
+        // controllers. Then bind the real game without restarting the host.
+        let mut host_room = host.api.room(None).unwrap();
+        host_room = h.room(host_room.claim(0, "", true, false)).unwrap();
+        let fake = |i: usize, seq: u64| serde_json::json!({"device":format!("{i:064x}"),"sequence":seq,"age_ms":0u32,"buttons":8u32,"accel_valid":true,"gyro_valid":true,"accel":[0.,0.,1.],"gyro":[0.,0.,0.],"ir":[null,null,null,null],"stick":[0.,0.],"nunchuk_buttons":0u32,"nunchuk_connected":false,"nunchuk_age_ms":60000u32,"nunchuk_accel_valid":false,"nunchuk_accel":[0.,0.,1.]});
+        let lease: Lease = serde_json::from_value(h.request(None).unwrap()).unwrap();
+        h.request(Some(serde_json::json!({"v":2,"session":lease.session,"epoch":lease.epoch,"sequence":1u64,"samples":[fake(0,1)]}))).unwrap();
+        h.room(host_room.claim(0, &format!("{:064x}", 0), true, false))
+            .unwrap();
+        let endpoints: Vec<_> = std::iter::once(h.clone())
+            .chain(guests.iter().map(|(e, _)| e.clone()))
+            .collect();
+        let memberships: Vec<_> = guests.iter().map(|(_, r)| r.clone()).collect();
+        struct Feed {
+            stop: Arc<AtomicBool>,
+            worker: Option<JoinHandle<()>>,
+        }
+        impl Drop for Feed {
+            fn drop(&mut self) {
+                self.stop.store(true, Ordering::Relaxed);
+                if let Some(w) = self.worker.take() {
+                    w.join().unwrap();
+                }
+            }
+        }
+        let flag = Arc::new(AtomicBool::new(false));
+        let worker_flag = flag.clone();
+        let feed = Feed {
+            stop: flag,
+            worker: Some(thread::spawn(move || {
+                let mut seq = 1u64;
+                let mut heartbeat = Instant::now();
+                while !worker_flag.load(Ordering::Relaxed) {
+                    for (i, e) in endpoints.iter().enumerate() {
+                        if let Ok(value) = e.request(None) {
+                            if let Ok(lease) = serde_json::from_value::<Lease>(value) {
+                                let _=e.request(Some(serde_json::json!({"v":2,"session":lease.session,"epoch":lease.epoch,"sequence":seq,"samples":[fake(i,seq)]})));
+                            }
+                        }
+                        if i > 0 && heartbeat.elapsed() > Duration::from_secs(1) {
+                            let _ = e.room(memberships[i - 1].request("poll"));
+                        }
+                    }
+                    if heartbeat.elapsed() > Duration::from_secs(1) {
+                        heartbeat = Instant::now();
+                    }
+                    seq += 1;
+                    thread::sleep(Duration::from_millis(20));
+                }
+            })),
+        };
+        let until = Instant::now() + Duration::from_secs(5);
+        let ready = loop {
+            let r = host.api.room(None).unwrap();
+            if r.slots.iter().all(|s| s.ready) {
+                break r;
+            }
+            assert!(Instant::now() < until);
+            thread::sleep(Duration::from_millis(50));
+        };
+        let starting = h
+            .room({
+                let mut r = ready.request("start");
+                r["revision"] = ready.revision.into();
+                r
+            })
+            .unwrap();
+        let settings: crate::Settings = crate::load_json(&source.join("settings.json")).unwrap();
+        let library: crate::Library = crate::load_json(&source.join("library.json")).unwrap();
+        let game = library
+            .games
+            .iter()
+            .find(|g| g.title.starts_with("Wii Sports ("))
+            .unwrap();
+        let profile = settings
+            .profiles
+            .iter()
+            .find(|p| p.id == game.profile_id)
+            .unwrap();
+        let home =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../local/wii-lobby-core-test");
+        let runtime = home.join("remote-play/GameOnly");
+        std::fs::create_dir_all(&runtime).unwrap();
+        for name in [
+            "retroarch.exe",
+            "dolphin_libretro.dll",
+            "liblzma-5.dll",
+            "libwinpthread-1.dll",
+            "libstdc++-6.dll",
+            "libgcc_s_seh-1.dll",
+        ] {
+            std::fs::copy(
+                source.join("remote-play/GameOnly").join(name),
+                runtime.join(name),
+            )
+            .unwrap();
+        }
+        let options = LobbyOptions {
+            players: 4,
+            manual_limit: Some(4),
+            wii: Some(starting.setup()),
+            ..Default::default()
+        };
+        let mut plan = remote_play::prepare_game_for_lobby(
+            &home,
+            &settings,
+            profile,
+            game,
+            Some(720),
+            &options,
+        )
+        .unwrap();
+        plan.game_input_token = Some(host.input_token.clone());
+        let log = std::fs::File::create(&plan.log_path).unwrap();
+        struct TestGame(Child);
+        impl Drop for TestGame {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let mut game = TestGame(
+            plan.command()
+                .args(["--max-frames", "3600"])
+                .stdin(Stdio::null())
+                .stdout(log.try_clone().unwrap())
+                .stderr(log)
+                .spawn()
+                .unwrap(),
+        );
+        let created = remote_play::game_creation_time(game.0.id()).unwrap();
+        let playing=h.room(serde_json::json!({"action":"bind","pid":game.0.id().to_string(),"created":created,"revision":starting.revision})).unwrap();
+        assert_eq!(playing.phase, "playing");
+        assert!(host.api.lobby().unwrap().capture_alive);
+        let mut viewers = Vec::new();
+        for i in 0..3 {
+            let guest_home = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join(format!("../../local/wii-lobby-guest-{i}"));
+            viewers.push(remote_play::client(&guest_home, &address, None, false).unwrap());
+            thread::sleep(Duration::from_millis(500));
+        }
+        let until = Instant::now() + Duration::from_secs(25);
+        loop {
+            let all_delivering = (0..3).all(|i| {
+                let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
+                    "../../local/wii-lobby-guest-{i}/remote-play/join.log"
+                ));
+                let log = std::fs::read_to_string(path).unwrap_or_default();
+                log.contains("Received first video packet")
+                    && log.contains("Received first audio packet")
+            });
+            if all_delivering {
+                break;
+            }
+            assert!(
+                Instant::now() < until,
+                "Not all three viewers received video and audio; inspect guest join logs"
+            );
+            thread::sleep(Duration::from_millis(100));
+        }
+        thread::sleep(Duration::from_secs(3));
+        for viewer in &mut viewers {
+            assert!(
+                viewer.poll().unwrap().is_none(),
+                "Viewer exited unexpectedly"
+            );
+        }
+        // Both members and paired nonmembers must be unable to cancel everyone else's game.
+        for (e, _) in &guests {
+            if let Endpoint::Guest { client, address } = e {
+                assert_eq!(
+                    client
+                        .get(format!("https://{address}:47984/cancel"))
+                        .send()
+                        .unwrap()
+                        .status()
+                        .as_u16(),
+                    403
+                );
+            }
+        }
+        let (leaving, membership) = guests.pop().unwrap();
+        leaving.leave(&membership).unwrap();
+        if let Endpoint::Guest { client, address } = &leaving {
+            assert_eq!(
+                client
+                    .get(format!("https://{address}:47984/cancel"))
+                    .send()
+                    .unwrap()
+                    .status()
+                    .as_u16(),
+                403
+            );
+        }
+        assert!(host.api.lobby().unwrap().capture_alive);
+        assert!(game.0.try_wait().unwrap().is_none());
+        thread::sleep(Duration::from_secs(2));
+        drop(viewers);
+        for (e, r) in &guests {
+            assert_eq!(e.room(r.request("poll")).unwrap().phase, "playing");
+            assert!(!serde_json::from_value::<Lease>(e.request(None).unwrap())
+                .unwrap()
+                .assignments
+                .is_empty());
+        }
+        let until = Instant::now() + Duration::from_secs(90);
+        loop {
+            if let Some(status) = game.0.try_wait().unwrap() {
+                assert!(status.success());
+                break;
+            }
+            assert!(Instant::now() < until);
+            thread::sleep(Duration::from_millis(100));
+        }
+        drop(feed);
+        for (endpoint, room) in guests {
+            endpoint.leave(&room).unwrap();
+        }
+        assert_eq!(host.api.room(None).unwrap().clients, 0);
+        host.stop();
+        println!("PASS: three real paired TLS clients claim P2/P3/P4 before game; capture blocked while waiting; one-time bind to Wii Sports; three concurrent viewers receiving video/audio; closing viewers preserves controls; 3600 frames and clean leave. Local synthetic controllers, not physical/two-PC validation.");
+    }
+    #[test]
+    fn mixed_local_remote_masks_preserve_four_distinct_slots() {
+        let setup = Setup {
+            local: [true, true, false, false],
+            nunchuk: [false, true, false, true],
+        };
+        assert_eq!(setup.local_mask(4), 3);
+        assert_eq!(setup.nunchuk_mask(4), 10);
+        assert_eq!(Setup::mask(3), 7);
+        assert!(setup.validate(3).is_ok());
+        assert!(setup.validate(2).is_err());
+    }
+    #[test]
+    fn malformed_motion_cannot_cross_the_network() {
+        let mut s = Sample {
+            device: "0123456789abcdef".into(),
+            sequence: 1,
+            age_ms: 0,
+            buttons: 8,
+            accel_valid: true,
+            gyro_valid: true,
+            accel: [0., 0., 1.],
+            gyro: [0.; 3],
+            ir: [Some([0.1, 0.9]), None, None, None],
+            stick: [0.; 2],
+            nunchuk_buttons: 0,
+            nunchuk_connected: true,
+            nunchuk_age_ms: 0,
+            nunchuk_accel_valid: true,
+            nunchuk_accel: [0.0, 0.0, 1.0],
+        };
+        assert!(s.validate().is_ok());
+        s.gyro[0] = f32::NAN;
+        assert!(s.validate().is_err());
+        s.gyro[0] = 41.;
+        assert!(s.validate().is_err());
+        s.gyro[0] = 0.;
+        s.ir[1] = Some([-0.1, 0.5]);
+        assert!(s.validate().is_err());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    #[ignore = "Runs scanned installed Wii Sports, streaming host and active helper. Set MULTICONSOLE_WII_TEST_HOME"]
+    fn active_helper_reaches_authenticated_host_and_stops() {
+        use crate::{load_json, multiplayer::LobbyOptions, remote_play, Library, Settings};
+        use std::{fs, path::PathBuf};
+        struct TestGame(Child);
+        impl Drop for TestGame {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let source = PathBuf::from(std::env::var_os("MULTICONSOLE_WII_TEST_HOME").unwrap());
+        let settings: Settings = load_json(&source.join("settings.json")).unwrap();
+        let library: Library = load_json(&source.join("library.json")).unwrap();
+        let game = library
+            .games
+            .iter()
+            .find(|g| g.title.starts_with("Wii Sports ("))
+            .unwrap();
+        let profile = settings
+            .profiles
+            .iter()
+            .find(|p| p.id == game.profile_id)
+            .unwrap();
+        let home =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../local/wii-online-provider-test");
+        let runtime = home.join("remote-play/GameOnly");
+        fs::create_dir_all(&runtime).unwrap();
+        for name in [
+            "retroarch.exe",
+            "dolphin_libretro.dll",
+            "liblzma-5.dll",
+            "libwinpthread-1.dll",
+            "libstdc++-6.dll",
+            "libgcc_s_seh-1.dll",
+        ] {
+            fs::copy(
+                source.join("remote-play/GameOnly").join(name),
+                runtime.join(name),
+            )
+            .unwrap();
+        }
+        let options = LobbyOptions {
+            players: 4,
+            manual_limit: Some(4),
+            wii: Some(Setup {
+                local: [true, true, false, false],
+                nunchuk: [false; 4],
+            }),
+            ..Default::default()
+        };
+        let plan = remote_play::prepare_game_for_lobby(
+            &home,
+            &settings,
+            profile,
+            game,
+            Some(720),
+            &options,
+        )
+        .unwrap();
+        let log = fs::File::create(&plan.log_path).unwrap();
+        let mut game = TestGame(
+            plan.command()
+                .args(["--max-frames", "1200"])
+                .stdin(Stdio::null())
+                .stdout(log.try_clone().unwrap())
+                .stderr(log)
+                .spawn()
+                .unwrap(),
+        );
+        let created = remote_play::game_creation_time(game.0.id()).unwrap();
+        let host = remote_play::Host::start(
+            &source,
+            game.0.id(),
+            created,
+            plan.game_input_token.unwrap(),
+            options,
+        )
+        .unwrap();
+        let provider = Provider::start(&source, Endpoint::Host(host.api.clone())).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            if provider.status().starts_with("Wii input connected.")
+                && provider.snapshot().status.starts_with("Press red SYNC")
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{} / {}",
+                provider.status(),
+                provider.snapshot().status
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
+        thread::sleep(Duration::from_secs(1));
+        assert!(provider.status().starts_with("Wii input connected."));
+        let stopped = Instant::now();
+        drop(provider);
+        assert!(stopped.elapsed() < Duration::from_secs(3));
+        host.stop();
+        let deadline = Instant::now() + Duration::from_secs(40);
+        loop {
+            if let Some(status) = game.0.try_wait().unwrap() {
+                assert!(status.success());
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(100));
+        }
+        println!("PASS active helper JSON → Rust provider → authenticated host endpoint, normal helper/host cleanup and clean Wii Sports exit");
+    }
+}
