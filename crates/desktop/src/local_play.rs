@@ -97,7 +97,11 @@ mod tests {
             &game,
         )
         .unwrap();
-        assert_eq!(plan.executable, candidate.retroarch);
+        // Windows temporary paths can use an 8.3 alias such as RUNNER~1.
+        assert_eq!(
+            std::fs::canonicalize(&plan.executable).unwrap(),
+            std::fs::canonicalize(&candidate.retroarch).unwrap()
+        );
         assert!(plan.game_input_token.is_none());
         let index = plan
             .args
