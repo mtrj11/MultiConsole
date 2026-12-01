@@ -514,6 +514,7 @@ fn preflight(root: &Path, staging: &Path) -> Result<()> {
         .ok_or("Windows is required.")?
         .join("System32/WindowsPowerShell/v1.0/powershell.exe");
     let mut cmd = Command::new(shell);
+    cmd.env_remove("PSModulePath");
     cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
         .arg(staging.join("update-portable-frontend.ps1"))
         .arg("-PackageRoot")
@@ -540,6 +541,7 @@ pub fn install(prepared: Prepared, home: &Path) -> Result<()> {
         .ok_or("Windows is required to install updates.")?
         .join("System32/WindowsPowerShell/v1.0/powershell.exe");
     let mut command = Command::new(shell);
+    command.env_remove("PSModulePath");
     command
         .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
         .arg(prepared.staging.path().join("install-and-restart.ps1"))
@@ -679,6 +681,7 @@ mod tests {
         let shell = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
             .join("System32/WindowsPowerShell/v1.0/powershell.exe");
         let mut cmd = Command::new(shell);
+        cmd.env_remove("PSModulePath");
         cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
             .arg(prepared.staging.path().join("install-and-restart.ps1"))
             .arg("-PackageRoot")
