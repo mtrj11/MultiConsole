@@ -1,4 +1,4 @@
-MULTICONSOLE — FRIENDS BETA
+MULTICONSOLE
 
 GET STARTED
 1. Extract the ZIP to a permanent folder on an NTFS or ReFS drive.
@@ -69,7 +69,7 @@ your saves, game files and connection identities. Keep the Source directory
 and bundled license notices with the software.
 
 UPDATES
-Open Settings > Check for updates. Private test releases require your GitHub
+Open Settings > Check for updates. Private releases require your GitHub
 account to be invited to the repository. Install the GitHub helper and sign in
 once under Private repository sign-in. Download an update, then choose Install
 & restart when ready. Downloads are verified and Defender-scanned. Games and

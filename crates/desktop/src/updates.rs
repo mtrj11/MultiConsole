@@ -166,7 +166,7 @@ impl Updates {
             }
         }
         ui.collapsing("Private repository sign-in",|ui| {
-            ui.label("While testing, updates require your own GitHub account and an accepted invitation to this repository.");
+            ui.label("Private releases require your own GitHub account and an accepted repository invitation.");
             ui.label("Install the official GitHub helper once, then sign in in the window it opens. Press Enter there if asked to open your browser.");
             ui.horizontal_wrapped(|ui| {
                 if ui.add_enabled(!busy,egui::Button::new("Install GitHub helper")).clicked() {

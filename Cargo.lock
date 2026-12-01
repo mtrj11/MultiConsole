@@ -869,7 +869,7 @@ dependencies = [
 
 [[package]]
 name = "emulator-core"
-version = "0.1.2"
+version = "0.1.3"
 
 [[package]]
 name = "endi"
@@ -1046,7 +1046,7 @@ dependencies = [
 
 [[package]]
 name = "frontend-core"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "crc32fast",
  "emulator-core",
@@ -1904,7 +1904,7 @@ dependencies = [
 
 [[package]]
 name = "multiconsole"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "emulator-core",
  "frontend-core",
@@ -1913,7 +1913,7 @@ dependencies = [
 
 [[package]]
 name = "multiconsole-desktop"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "eframe",
  "emulator-core",
@@ -1929,7 +1929,7 @@ dependencies = [
 
 [[package]]
 name = "multiconsole-setup"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "frontend-core",
  "serde",
@@ -1940,7 +1940,7 @@ dependencies = [
 
 [[package]]
 name = "n64"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "emulator-core",
 ]

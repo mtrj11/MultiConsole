@@ -12,11 +12,21 @@ fn bootstrap(root: &Path, scan: bool) -> Result<()> {
     // Windows PowerShell opens scripts without sharing delete access. Close the
     // NamedTempFile handle before it reads; TempPath still owns cleanup.
     let script_path = script.into_temp_path();
+    let mut cmd = bootstrap_command(&script_path, root, scan)?;
+    if !cmd.status()?.success() {
+        return Err("Dependency/security check failed. Read the message above; your games have been preserved.".into());
+    }
+    Ok(())
+}
+
+fn bootstrap_command(script_path: &Path, root: &Path, scan: bool) -> Result<Command> {
     let shell = std::env::var_os("SystemRoot")
         .map(std::path::PathBuf::from)
         .ok_or("Windows SystemRoot is missing")?
         .join("System32/WindowsPowerShell/v1.0/powershell.exe");
     let mut cmd = Command::new(shell);
+    // PowerShell 7 module paths can hide the Windows PowerShell signature tools.
+    cmd.env_remove("PSModulePath");
     cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
         .arg(script_path.as_os_str())
         .arg("-PackageRoot")
@@ -24,10 +34,7 @@ fn bootstrap(root: &Path, scan: bool) -> Result<()> {
     if scan {
         cmd.arg("-ScanPackage");
     }
-    if !cmd.status()?.success() {
-        return Err("Dependency/security check failed. Read the message above; your games have been preserved.".into());
-    }
-    Ok(())
+    Ok(cmd)
 }
 
 fn run() -> Result<()> {
@@ -106,5 +113,39 @@ fn main() {
             let _ = io::stdin().read_line(&mut String::new());
         }
         std::process::exit(1);
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "Runs Windows PowerShell system hash/signature tools; run with a PowerShell 7-only PSModulePath to check the bootstrap boundary"]
+    fn bootstrap_loads_windows_security_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("probe.ps1");
+        fs::write(
+            &script,
+            r#"param([string]$PackageRoot, [switch]$ScanPackage)
+$ErrorActionPreference = 'Stop'
+$hash = Get-FileHash -LiteralPath $PSCommandPath
+if ($hash.Hash.Length -ne 64) { throw 'Hash tools unavailable.' }
+$signature = Get-AuthenticodeSignature -LiteralPath "$env:SystemRoot\System32\cmd.exe"
+if ($signature.Status -ne 'Valid') { throw 'Windows signature verification failed.' }
+Write-Output 'bootstrap-security-tools-ready'
+"#,
+        )
+        .unwrap();
+        let output = bootstrap_command(&script, dir.path(), false)
+            .unwrap()
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("bootstrap-security-tools-ready"));
     }
 }

@@ -1,4 +1,4 @@
-# MultiConsole friends beta: sources and builds
+# MultiConsole: sources and builds
 
 The app is MIT licensed. The emulators and streaming programs retain their own
 licenses. Keep this directory with the binaries when sharing the package.
