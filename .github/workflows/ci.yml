@@ -11,6 +11,9 @@ concurrency:
 jobs:
   check:
     runs-on: windows-latest
+    env:
+      # SDL2's bundled source predates CMake 4's minimum policy version.
+      CMAKE_POLICY_VERSION_MINIMUM: "3.5"
     steps:
       - uses: actions/checkout@v4
       - name: Prepare Rust
@@ -18,6 +21,6 @@ jobs:
           rustup toolchain install stable --profile minimal --component rustfmt --component clippy
           rustup default stable
       - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
       - run: cargo run --locked -- demo
