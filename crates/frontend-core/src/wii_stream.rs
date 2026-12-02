@@ -170,6 +170,27 @@ struct Lease {
     epoch: u64,
     assignments: Vec<Assigned>,
 }
+#[derive(Default)]
+struct InputSequence {
+    identity: Option<(String, u64)>,
+    last: u64,
+}
+impl InputSequence {
+    fn next(&mut self, lease: &Lease) -> Result<u64> {
+        // A failed response does not mean the host rejected the last packet.
+        // Keep replay protection independent of the cached/refreshed lease.
+        let identity = (lease.session.clone(), lease.epoch);
+        if self.identity.as_ref() != Some(&identity) {
+            self.identity = Some(identity);
+            self.last = 0;
+        }
+        self.last = self
+            .last
+            .checked_add(1)
+            .ok_or("Wii session sequence exhausted")?;
+        Ok(self.last)
+    }
+}
 fn nonce(value: &str) -> bool {
     value.len() == 32 && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
@@ -326,6 +347,7 @@ pub struct Provider {
     guard: Option<job_limits::Guard>,
     stop: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
+    diagnostic: Option<JoinHandle<()>>,
     snapshot: Arc<Mutex<(Snapshot, Instant)>>,
     status: Arc<Mutex<String>>,
     endpoint: mpsc::Sender<Endpoint>,
@@ -383,7 +405,7 @@ impl Provider {
             .stderr
             .take()
             .ok_or("Wii helper has no diagnostic pipe")?;
-        thread::spawn(move || {
+        let diagnostic = thread::spawn(move || {
             use std::io::{Seek, Write};
             let mut reader = BufReader::new(stderr);
             let mut size = 0;
@@ -453,7 +475,7 @@ impl Provider {
         let (endpoint_send, endpoint_receive) = mpsc::channel();
         let worker = thread::spawn(move || {
             let mut lease: Option<Lease> = None;
-            let mut seq = 0u64;
+            let mut sequence = InputSequence::default();
             let mut refreshed = Instant::now();
             let mut last_leds = String::new();
             let mut peer_checked = Instant::now();
@@ -463,7 +485,7 @@ impl Provider {
                     // carry player assignments or sequence numbers between lobbies.
                     endpoint = Some(next);
                     lease = None;
-                    seq = 0;
+                    sequence = InputSequence::default();
                     last_leds.clear();
                     peer_checked = Instant::now() - Duration::from_secs(6);
                     let _ = writeln!(stdin, "{{\"leds\":{{}},\"nunchuk\":{{}}}}");
@@ -481,12 +503,6 @@ impl Provider {
                     }
                     if lease.is_none() || refreshed.elapsed() > Duration::from_secs(1) {
                         let new = Lease::from_response(endpoint.request(None)?)?;
-                        if lease
-                            .as_ref()
-                            .is_none_or(|old| old.epoch != new.epoch || old.session != new.session)
-                        {
-                            seq = 0;
-                        }
                         let leds: std::collections::BTreeMap<_, _> = new
                             .assignments
                             .iter()
@@ -517,8 +533,8 @@ impl Provider {
                     if elapsed > 250 {
                         value.samples.clear();
                     }
-                    seq = seq.checked_add(1).ok_or("Wii session sequence exhausted")?;
                     let current = lease.as_ref().ok_or("No Wii lease")?;
+                    let seq = sequence.next(current)?;
                     endpoint.request(Some(serde_json::json!({"v":current.v,"session":current.session,"epoch":current.epoch,"sequence":seq,"samples":value.samples})))?;
                     Ok(())
                 })();
@@ -562,7 +578,9 @@ impl Provider {
                 }
             }
             if let (Some(lease), Some(endpoint)) = (lease, endpoint) {
-                let _=endpoint.request(Some(serde_json::json!({"v":2,"session":lease.session,"epoch":lease.epoch,"sequence":seq.saturating_add(1),"samples":[]})));
+                if let Ok(seq) = sequence.next(&lease) {
+                    let _=endpoint.request(Some(serde_json::json!({"v":2,"session":lease.session,"epoch":lease.epoch,"sequence":seq,"samples":[]})));
+                }
             }
         });
         Ok(Self {
@@ -571,6 +589,7 @@ impl Provider {
             guard: Some(guard),
             stop,
             worker: Some(worker),
+            diagnostic: Some(diagnostic),
             snapshot,
             status,
             endpoint: endpoint_send,
@@ -603,6 +622,9 @@ impl Drop for Provider {
         self.guard.take();
         let _ = self.child.kill();
         let _ = self.child.wait();
+        if let Some(diagnostic) = self.diagnostic.take() {
+            let _ = diagnostic.join();
+        }
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
@@ -686,6 +708,37 @@ mod tests {
     fn baseline_lease() -> serde_json::Value {
         serde_json::json!({"v":2,"session":"a".repeat(32),"epoch":1,
             "assignments":[{"device":"d".repeat(16),"player":2,"nunchuk":true}]})
+    }
+    #[test]
+    fn timeout_recovery_preserves_sequence_until_session_or_epoch_changes() {
+        let mut sequence = InputSequence::default();
+        let lease = Lease::from_response(baseline_lease()).unwrap();
+        assert_eq!(sequence.next(&lease).unwrap(), 1);
+        assert_eq!(sequence.next(&lease).unwrap(), 2);
+        // Packet 3 may have reached the host even when its response was lost.
+        let last_accepted = sequence.next(&lease).unwrap();
+        drop(lease);
+        // Retrying GET returns the same identity, with possibly new assignments.
+        let mut refreshed = baseline_lease();
+        refreshed["assignments"][0]["player"] = 3.into();
+        let lease = Lease::from_response(refreshed.clone()).unwrap();
+        assert_eq!(sequence.next(&lease).unwrap(), last_accepted + 1);
+        assert_eq!(sequence.next(&lease).unwrap(), last_accepted + 2);
+        refreshed["epoch"] = 2.into();
+        assert_eq!(
+            sequence
+                .next(&Lease::from_response(refreshed.clone()).unwrap())
+                .unwrap(),
+            1
+        );
+        refreshed["session"] = "b".repeat(32).into();
+        let lease = Lease::from_response(refreshed).unwrap();
+        assert_eq!(sequence.next(&lease).unwrap(), 1);
+        sequence.last = u64::MAX;
+        assert!(
+            sequence.next(&lease).is_err(),
+            "never wrap a replay counter"
+        );
     }
     #[test]
     fn baseline_and_newer_responses_keep_player_two_and_wire_requests() {

@@ -345,9 +345,7 @@ impl LanPlay {
                         }
                         Ok(Event::WiiConnected(provider)) => {
                             self.wii_provider = Some(provider);
-                            self.status =
-                                "Wii connection started. Press each remote’s red SYNC button."
-                                    .into();
+                            self.status = "Wii Remote connection started.".into();
                         }
                         Ok(Event::Network(status)) => {
                             self.network_refreshed = Instant::now();
@@ -1799,7 +1797,8 @@ impl LanPlay {
                         if sample.age_ms>=250 {ui.label("Waiting for input");}
                         else {
                             if sample.buttons&8!=0 {ui.colored_label(egui::Color32::LIGHT_GREEN,"A pressed");}
-                            ui.label(format!("{} IR points · {}",sample.ir.iter().flatten().count(),if sample.gyro_valid{"MotionPlus ready"}else{"MotionPlus: waiting for input"}));
+                            ui.label(format!("{} IR points",sample.ir.iter().flatten().count()));
+                            if sample.gyro_valid { ui.label("MotionPlus active"); }
                             ui.label(format!("Buttons: {}", wii_buttons(sample.buttons)));
                             if sample.accel_valid { ui.label(format!("Motion: {:.2}, {:.2}, {:.2} g", sample.accel[0], sample.accel[1], sample.accel[2])); }
                         }

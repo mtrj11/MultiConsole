@@ -687,7 +687,7 @@ pub struct Host {
     pub waiting_room: bool,
 }
 /// Read creation time while the caller still owns and checks the emulator child.
-pub(crate) fn game_creation_time(game_pid: u32) -> Result<String> {
+pub fn game_creation_time(game_pid: u32) -> Result<String> {
     let mut query = Command::new("powershell.exe");
     hidden(&mut query);
     query.args(["-NoProfile", "-NonInteractive", "-Command", &format!("$ErrorActionPreference='Stop'; (Get-Process -Id {game_pid}).StartTime.ToUniversalTime().ToFileTimeUtc()")]);
