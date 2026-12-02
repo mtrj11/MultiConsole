@@ -172,6 +172,53 @@ mod tests {
         assert!(page.choosing && page.game_id.is_empty());
         assert!(page.manual_limit.is_none());
     }
+    #[test]
+    fn selection_grid_uses_available_height_without_horizontal_overflow() {
+        let (_temp, mut store, game, mut page) = fixture("n64");
+        store.library.games = (0..40)
+            .map(|i| {
+                let mut game = game.clone();
+                game.id = format!("fixture-{i}");
+                game.title = format!("A long game title number {i}");
+                game
+            })
+            .collect();
+        let mut thumbnails = crate::thumbnails::Thumbnails::default();
+        for size in [
+            egui::vec2(900., 640.),
+            egui::vec2(1180., 780.),
+            egui::vec2(1920., 1080.),
+        ] {
+            let ctx = egui::Context::default();
+            let mut measured = None;
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::SidePanel::left("sidebar")
+                        .exact_width(245.)
+                        .show(ctx, |_| {});
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        ui.add_space(150.);
+                        let viewport = ui.available_rect_before_wrap();
+                        page.game_picker(ui, &store, &mut thumbnails);
+                        measured = Some((viewport, ui.min_rect()));
+                    });
+                },
+            );
+            let (viewport, used) = measured.unwrap();
+            assert!(
+                (viewport.bottom() - used.bottom()).abs() < 2.,
+                "picker left unused height at {size:?}: {used:?}"
+            );
+            assert!(
+                used.right() <= viewport.right() + 1.,
+                "cards overflowed at {size:?}"
+            );
+        }
+    }
 }
 
 pub enum Action {
@@ -323,6 +370,27 @@ impl LocalPlay {
         self.repair_selection(&store.library.games);
         let previous = self.game_id.clone();
         let mut action = None;
+        // Choosing a game is its own step. A fixed-height inner picker inside
+        // a stretched outer scroll area left most of a large window empty.
+        if self.choosing {
+            self.stop_test();
+            ui.add_enabled_ui(!running, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong("1. Choose a game");
+                    if ui.button("Connect Wii Remotes").clicked() {
+                        action = Some(Action::WiiRemotes);
+                    }
+                    if !self.game_id.is_empty() && ui.button("Back to player setup").clicked() {
+                        self.choosing = false;
+                    }
+                });
+                self.game_picker(ui, store, thumbnails);
+            });
+            if previous != self.game_id {
+                self.manual_limit = None;
+            }
+            return action;
+        }
         let mut snapshot = None;
         if !running {
             if !self.monitor_started {
@@ -335,18 +403,16 @@ impl LocalPlay {
             self.stop_test();
         }
         // The launch toolbar is outside the scroll area and uses this frame's edits.
-        egui::ScrollArea::vertical().id_salt("local_setup").auto_shrink([false, false])
-            .max_height((ui.available_height() - 100.0).max(120.0)).show(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt("local_setup").auto_shrink([false, true])
+            .max_height((ui.available_height() - 105.0).max(80.0)).show(ui, |ui| {
             ui.add_enabled_ui(!running, |ui| {
                 ui.strong("1. Choose a game");
                 if let Some(game) = store.library.games.iter().find(|g| g.id == self.game_id) {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(&game.title);
-                        if ui.button(if self.choosing { "Hide games" } else { "Change game" }).clicked() { self.choosing = !self.choosing; }
+                        if ui.button("Change game").clicked() { self.choosing = true; }
                     });
                 }
-                if self.choosing { self.game_picker(ui, store, thumbnails); }
-                if previous != self.game_id { self.manual_limit = None; }
                 let Some(game) = store.library.games.iter().find(|g| g.id == self.game_id) else { return; };
                 if self.stamps.get(&game.id) != Some(&game_stamp(game)) { self.metadata.remove(&game.id); }
                 if !self.metadata.contains_key(&game.id) && self.worker.is_none() {
@@ -361,7 +427,7 @@ impl LocalPlay {
                 if crate::native_controls::has_setup(&game.system) {
                     ui.small("Local player limit depends on the game. Set up players in the emulator below.");
                 } else if let Some(Ok(Some(limit))) = self.metadata.get(&game.id) {
-                    ui.label(format!("Up to {} controller slot(s).", limit.players));
+                    ui.label(format!("Up to {} controllers.", limit.players));
                     if let Some(note) = limit.note { ui.small(note); }
                 } else if self.metadata.contains_key(&game.id) {
                     ui.label("Choose the controller limit for the mode you want to play.");
@@ -379,7 +445,7 @@ impl LocalPlay {
                 if game.system == "wii" {
                     Self::wii_players(ui, wii);
                     ui.horizontal_wrapped(|ui| {
-                        if ui.button("Wii Remote help & input test").clicked() { action = Some(Action::WiiRemotes); }
+                        if ui.button("Connect & test Wii Remotes").clicked() { action = Some(Action::WiiRemotes); }
                         if ui.button("Advanced Wii controls").clicked() { action = Some(Action::Controls("wii".into())); }
                     });
                 } else if let Some(console) = controls.console_mut(&game.system) {
@@ -571,7 +637,7 @@ impl LocalPlay {
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut self.console, String::new(), "All consoles");
                     for id in [
-                        "n64", "gamecube", "wii", "ps1", "ps2", "ps3", "xbox", "xbox360",
+                        "n64", "gamecube", "wii", "wiiu", "ps1", "ps2", "ps3", "xbox", "xbox360",
                     ] {
                         ui.selectable_value(
                             &mut self.console,
@@ -580,8 +646,14 @@ impl LocalPlay {
                         );
                     }
                 });
+            if (!self.search.is_empty() || !self.console.is_empty())
+                && ui.small_button("Clear filters").clicked()
+            {
+                self.search.clear();
+                self.console.clear();
+            }
         });
-        let query = self.search.to_lowercase();
+        let query = self.search.trim().to_lowercase();
         let mut games: Vec<_> = store
             .library
             .games
@@ -589,30 +661,44 @@ impl LocalPlay {
             .filter(|g| {
                 matches!(
                     g.system.as_str(),
-                    "n64" | "gamecube" | "wii" | "ps1" | "ps2" | "ps3" | "xbox" | "xbox360"
+                    "n64"
+                        | "gamecube"
+                        | "wii"
+                        | "wiiu"
+                        | "ps1"
+                        | "ps2"
+                        | "ps3"
+                        | "xbox"
+                        | "xbox360"
                 ) && (self.console.is_empty() || g.system == self.console)
                     && g.title.to_lowercase().contains(&query)
             })
             .collect();
         games.sort_by_cached_key(|g| g.title.to_lowercase());
         if games.is_empty() {
-            ui.label("No matching multiplayer games. Add a game from Library.");
+            ui.label(if !query.is_empty() || !self.console.is_empty() {
+                "No games match. Clear the filters or try another title."
+            } else {
+                "No supported local multiplayer games. Add a game from Library."
+            });
             return;
         }
-        let columns = ((ui.available_width() + 12.0) / 172.0).floor().max(1.0) as usize;
-        let width = ((ui.available_width() - 12.0 * columns.saturating_sub(1) as f32)
-            / columns as f32)
-            .min(230.0);
+        let available = (ui.available_width() - 12.0).max(1.0);
+        let columns = ((available + 12.0) / 172.0).floor().max(1.0) as usize;
+        let width =
+            ((available - 12.0 * columns.saturating_sub(1) as f32) / columns as f32).min(230.0);
         let height = width * 0.62 + 65.0;
         egui::ScrollArea::vertical()
             .id_salt("local_games")
-            .max_height(240.0)
+            .auto_shrink([false, false])
+            .max_height(ui.available_height())
             .show_rows(ui, height, games.len().div_ceil(columns), |ui, rows| {
                 let first = rows.start * columns;
                 let last = (rows.end * columns).min(games.len());
                 thumbnails.visible_games(games[first..last].iter().map(|g| g.id.clone()));
                 for row in rows {
                     ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 12.0;
                         for game in &games[row * columns..((row + 1) * columns).min(games.len())] {
                             ui.push_id(&game.id, |ui| {
                                 ui.allocate_ui_with_layout(

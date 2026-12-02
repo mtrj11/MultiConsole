@@ -340,4 +340,17 @@ impl Store {
         self.library.validate()?;
         save_json(&self.home.join("library.json"), &self.library)
     }
+    /// Publish a draft only after the atomic disk save succeeds.
+    pub fn commit_settings(&mut self, candidate: Settings) -> Result<()> {
+        candidate.validate()?;
+        save_json(&self.home.join("settings.json"), &candidate)?;
+        self.settings = candidate;
+        Ok(())
+    }
+    pub fn commit_library(&mut self, candidate: Library) -> Result<()> {
+        candidate.validate()?;
+        save_json(&self.home.join("library.json"), &candidate)?;
+        self.library = candidate;
+        Ok(())
+    }
 }

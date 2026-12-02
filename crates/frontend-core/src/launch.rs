@@ -76,8 +76,9 @@ fn fsr_preset(runtime: &Path, sessions: &Path) -> Result<PathBuf> {
     Ok(path)
 }
 
-fn native_path(path: &Path) -> PathBuf {
-    // Some emulator runtimes do not support Rust's verbatim Windows path prefix.
+pub(crate) fn native_path(path: &Path) -> PathBuf {
+    // Emulators and Windows PowerShell's path commands may reject Rust's
+    // verbatim Windows prefix. Preserve UNC shares when converting it.
     #[cfg(windows)]
     if let Some(text) = path.to_str() {
         if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {

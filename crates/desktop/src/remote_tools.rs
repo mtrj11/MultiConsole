@@ -24,6 +24,8 @@ pub struct RemoteTools {
 pub enum Action {
     Save,
     SaveAndLaunch(Game),
+    Connect,
+    InstallTools,
 }
 pub struct GameSession {
     pub running: bool,
@@ -163,6 +165,7 @@ impl RemoteTools {
         session: GameSession,
         draft: &mut WiiControls,
         saved: &WiiControls,
+        connections: &mut crate::lan_play::LanPlay,
     ) -> Option<Action> {
         let session_running = session.running;
         let wii_running = session.wii;
@@ -184,6 +187,19 @@ impl RemoteTools {
         });
         ui.separator();
         egui::ScrollArea::vertical().id_salt("wii_remote_test").show(ui, |ui| {
+            let passthrough = if session_running { session.passthrough } else { draft.bluetooth_passthrough };
+            if !passthrough || connections.wii_in_lobby() {
+                if connections.wii_connected() { self.stop(); }
+                if connections.wii_connection_panel(ui, !session_running) { launch = Some(Action::Connect); }
+                ui.small("For local games, the emulator takes over when you launch. Check the player lights; press SYNC again if needed. Online lobbies keep these connections.");
+                ui.collapsing("Connection tools", |ui| {
+                    if ui.add_enabled(!session_running && !connections.busy() && !connections.wii_connected(), egui::Button::new("Install / repair connection tools")).clicked() { launch = Some(Action::InstallTools); }
+                });
+                ui.separator();
+            } else {
+                ui.label("USB Bluetooth passthrough connects inside a running game. Use Standard Bluetooth to connect and test remotes here before launch.");
+                connections.release_wii_for_local_game();
+            }
             ui.heading("Local Wii Remotes");
             ui.label("Set up local Wii controllers and test their input.");
             if draft != saved {
@@ -191,7 +207,7 @@ impl RemoteTools {
                 if ui.small_button("Restore saved setup").clicked() { *draft = saved.clone(); }
             }
             ui.checkbox(&mut draft.enabled, "Use this Wii player setup");
-            ui.add_enabled_ui(!session_running, |ui| {
+            ui.add_enabled_ui(!session_running && !connections.busy(), |ui| {
                 let was_passthrough = draft.bluetooth_passthrough;
                 ui.horizontal_wrapped(|ui| {
                     ui.selectable_value(&mut draft.bluetooth_passthrough, false, "Standard Bluetooth");
@@ -242,7 +258,7 @@ impl RemoteTools {
             if monitor_passthrough {
                 self.stop();
                 crate::controllers::passthrough_help(ui);
-            } else {
+            } else if !connections.wii_connected() && session_running {
             ui.label("The input test checks connected remotes; it does not pair them.");
             ui.horizontal_wrapped(|ui| {
                 if self.running() {
@@ -265,7 +281,7 @@ impl RemoteTools {
             }
             let current = !monitor_passthrough && self.running() && self.updated.is_some_and(|t| t.elapsed() < Duration::from_secs(2));
             ui.separator();
-            egui::CollapsingHeader::new("Connect in a game").default_open(true).show(ui, |ui| {
+            egui::CollapsingHeader::new("Launch a game").show(ui, |ui| {
             if !games.iter().any(|g| g.id == self.game_id) { self.game_id = games.first().map(|g| g.id.clone()).unwrap_or_default(); }
             egui::ComboBox::from_id_salt("remote_test_game")
                 .selected_text(games.iter().find(|g| g.id == self.game_id).map(|g| g.title.as_str()).unwrap_or("Import a Wii game first"))
@@ -319,12 +335,12 @@ impl RemoteTools {
             }
             ui.collapsing("Connection help and hardware", |ui| {
                 ui.label("Nintendo Wii Remotes and Remote Plus are supported. Third-party compatibility varies.");
-                ui.label("Use SYNC while a Wii game runs, rather than pairing in Windows. Turn nearby Wii consoles off and check the batteries.");
+                ui.label("Choose Connect remotes above, then press SYNC. Turn nearby Wii consoles off and check the batteries.");
                 ui.label("If Windows already paired the remote, follow Dolphin’s connection guide before changing pairing.");
                 ui.label("Pointing needs a powered sensor bar. Bluetooth handles the remote connection.");
                 ui.hyperlink_to("Dolphin connection guide", "https://dolphin-emu.org/docs/guides/configuring-controllers/");
                 ui.label("This tester supports recognized Wii Remotes on Windows. Passthrough and some third-party remotes cannot be tested here.");
-                ui.label("This local tester shows buttons, acceleration and pointing when the game requests them. Use the Multiplayer lobby to test MotionPlus and Nunchuk input.");
+                ui.label("Connect remotes above to test motion, pointing and optional Nunchuk input without a game.");
             });
         });
         launch
@@ -566,6 +582,7 @@ mod tests {
                         },
                         &mut draft,
                         &saved,
+                        &mut crate::lan_play::LanPlay::default(),
                     );
                 });
             });

@@ -71,6 +71,7 @@ pub struct LanPlay {
     game_id: String,
     game_search: String,
     game_console: String,
+    choosing_game: bool,
     join_tab: bool,
     hd: bool,
     status: String,
@@ -80,6 +81,7 @@ pub struct LanPlay {
     keyboard_load_failed: bool,
     capturing: Option<usize>,
     keyboard_dirty: bool,
+    keyboard_needs_apply: bool,
     internet: bool,
     network_loaded: bool,
     network: Option<tailscale::Status>,
@@ -119,6 +121,7 @@ impl Default for LanPlay {
             game_id: String::new(),
             game_search: String::new(),
             game_console: String::new(),
+            choosing_game: true,
             join_tab: false,
             hd: true,
             status: "".into(),
@@ -128,6 +131,7 @@ impl Default for LanPlay {
             keyboard_load_failed: false,
             capturing: None,
             keyboard_dirty: false,
+            keyboard_needs_apply: false,
             internet: false,
             network_loaded: false,
             network: None,
@@ -321,6 +325,11 @@ impl LanPlay {
                             self.room_seen = Instant::now();
                         }
                         Ok(Event::RoomJoined(room, endpoint, target)) => {
+                            if let Some(provider) = &self.wii_provider {
+                                if let Err(error) = provider.attach(endpoint.clone()) {
+                                    self.feedback(Err(error), "");
+                                }
+                            }
                             self.room_seen = Instant::now();
                             self.room = Some(room);
                             self.room_endpoint = Some(endpoint);
@@ -336,7 +345,9 @@ impl LanPlay {
                         }
                         Ok(Event::WiiConnected(provider)) => {
                             self.wii_provider = Some(provider);
-                            self.status="Wii connection started. Press the red SYNC buttons, then choose a free player slot and assign each remote in this lobby.".into();
+                            self.status =
+                                "Wii connection started. Press each remote’s red SYNC button."
+                                    .into();
                         }
                         Ok(Event::Network(status)) => {
                             self.network_refreshed = Instant::now();
@@ -410,13 +421,24 @@ impl LanPlay {
                             self.status = "Joined. Click the stream for keyboard/gamepad play, or open Wii Remotes below for motion controls. Ctrl+Alt+Shift+Q disconnects.".into();
                             self.error = false;
                             self.keyboard_dirty = false;
+                            self.keyboard_needs_apply = false;
                         }
                         Ok(Event::KeyboardApplied) => {
                             self.status = "Your keyboard controls are saved and applied. Return to the stream to play.".into();
                             self.keyboard_dirty = false;
+                            self.keyboard_needs_apply = false;
                             self.error = false;
                         }
                         Ok(Event::Hosted(host)) => {
+                            if self.options.wii.is_some() {
+                                if let Some(provider) = &self.wii_provider {
+                                    if let Err(error) = provider.attach(
+                                        frontend_core::wii_stream::Endpoint::Host(host.api.clone()),
+                                    ) {
+                                        self.feedback(Err(error), "");
+                                    }
+                                }
+                            }
                             self.host = Some(host);
                             self.status = if self.waiting_in_lobby() { "Lobby open. Friends can join and assign their remotes before you start the game." } else { "Hosting. Give friends your selected network address; approve their pairing PIN below." }.into();
                             if !game_running && !self.host.as_ref().is_some_and(|h| h.waiting_room)
@@ -546,25 +568,16 @@ impl LanPlay {
             let timed_out = pairing && started.elapsed() > Duration::from_secs(120);
             match process.poll() {
                 Ok(Some(status)) => {
-                    self.guest = None;
-                    if self.room_endpoint.is_none() {
-                        self.wii_provider = None;
-                    }
+                    self.finish_guest_view(pairing);
                     self.feedback(if status.success() { Ok(()) } else { Err(format!("Guest connection ended ({status}). Open guest log; check pairing, host address and Private-network firewall permission.")) },
                         if pairing { "Pairing window closed. If the host confirmed pairing, click Join game." } else { "Disconnected. The game is still running on the host." });
                 }
                 Err(error) => {
-                    self.guest = None;
-                    if self.room_endpoint.is_none() {
-                        self.wii_provider = None;
-                    }
+                    self.finish_guest_view(pairing);
                     self.feedback(Err(error), "");
                 }
                 Ok(None) if timed_out => {
-                    self.guest = None;
-                    if self.room_endpoint.is_none() {
-                        self.wii_provider = None;
-                    }
+                    self.finish_guest_view(pairing);
                     self.feedback(Err("Pairing timed out. Start pairing again on the guest and refresh requests on the host.".into()), "");
                 }
                 Ok(None) => {}
@@ -593,6 +606,13 @@ impl LanPlay {
                     self.work(ctx, move || api.lobby().map(Event::Lobby));
                 }
             }
+        }
+    }
+
+    fn finish_guest_view(&mut self, pairing: bool) {
+        self.guest = None;
+        if !pairing && self.room_endpoint.is_none() {
+            self.wii_provider = None;
         }
     }
 
@@ -829,13 +849,43 @@ impl LanPlay {
         }
     }
 
-    pub fn show(
+    pub fn show_page(
         &mut self,
         ui: &mut egui::Ui,
         store: &Store,
         game_running: bool,
         thumbnails: &mut crate::thumbnails::Thumbnails,
     ) -> Option<Action> {
+        if !store.library.games.iter().any(|g| g.id == self.game_id) {
+            self.choosing_game = true;
+        }
+        if self.choosing_game && !self.join_tab && !self.hosting() && self.room_endpoint.is_none() {
+            let mut action = None;
+            ui.horizontal_wrapped(|ui| {
+                ui.selectable_value(&mut self.join_tab, false, "Host game");
+                ui.selectable_value(&mut self.join_tab, true, "Join game");
+                if ui.button("Connect Wii Remotes").clicked() {
+                    action = Some(Action::WiiControls);
+                }
+                if !self.game_id.is_empty() && ui.button("Back to player setup").clicked() {
+                    self.choosing_game = false;
+                }
+            });
+            ui.strong("Choose a game");
+            ui.add_enabled_ui(!self.busy() && !game_running, |ui| {
+                self.game_picker(ui, store, thumbnails);
+            });
+            action
+        } else {
+            egui::ScrollArea::vertical()
+                .id_salt(("remote_multiplayer", self.internet))
+                .auto_shrink([false, false])
+                .show(ui, |ui| self.show(ui, store, game_running))
+                .inner
+        }
+    }
+
+    fn show(&mut self, ui: &mut egui::Ui, store: &Store, game_running: bool) -> Option<Action> {
         if self.room_start {
             self.room_start = false;
             if let Some(game) = store.library.games.iter().find(|g| g.id == self.game_id) {
@@ -875,9 +925,12 @@ impl LanPlay {
         .default_open(!installed)
         .show(ui, |ui| {
             ui.label("Installs the multiplayer tools after verification and a Defender scan.");
+            if self.wii_connected() {
+                ui.small("Disconnect Wii Remotes before repairing tools.");
+            }
             if ui
                 .add_enabled(
-                    !self.busy() && !game_running,
+                    !self.busy() && !game_running && !self.wii_connected(),
                     egui::Button::new(if installed {
                         "Repair multiplayer tools"
                     } else {
@@ -993,7 +1046,7 @@ impl LanPlay {
                         }
                     ));
                 }
-                if self.options.wii.is_some() && self.wii_connection_panel(ui) {
+                if self.options.wii.is_some() && self.wii_connection_panel(ui, true) {
                     action = Some(Action::ConnectWii);
                 }
                 if self.host.as_ref().is_some_and(|h| h.waiting_room) {
@@ -1015,9 +1068,15 @@ impl LanPlay {
                         .unwrap_or_default();
                 }
                 ui.strong("1. Choose a game");
-                ui.add_enabled_ui(!self.busy() && !game_running, |ui| {
-                    self.game_picker(ui, store, thumbnails);
-                });
+                if ui
+                    .add_enabled(
+                        !self.busy() && !game_running,
+                        egui::Button::new("Change game"),
+                    )
+                    .clicked()
+                {
+                    self.choosing_game = true;
+                }
                 let selected = games.iter().find(|g| g.id == self.game_id);
                 if selected.is_some_and(|g| g.system == "wii") {
                     self.options.wii.get_or_insert_with(Default::default);
@@ -1417,9 +1476,9 @@ impl LanPlay {
                 "Leave game"
             };
             if self.guest.is_some() && ui.button(leave_label).clicked() {
-                self.guest = None;
+                let pairing = self.guest.as_ref().is_some_and(|(_, pairing, _)| *pairing);
+                self.finish_guest_view(pairing);
                 if self.room_endpoint.is_none() {
-                    self.wii_provider = None;
                     self.active_target = None;
                 }
                 self.status = if self.room_endpoint.is_some() {
@@ -1501,7 +1560,10 @@ impl LanPlay {
         }
         if self.join_tab || (!self.hosting() && self.options.wii.is_some()) {
             ui.separator();
-            if self.wii_connection_panel(ui) {
+            if self.wii_connection_panel(
+                ui,
+                !game_running || self.hosting() || self.room_endpoint.is_some(),
+            ) {
                 action = Some(Action::ConnectWii);
             }
         }
@@ -1509,17 +1571,57 @@ impl LanPlay {
     }
 
     pub fn connect_wii(&mut self, home: &Path, ctx: &egui::Context) {
+        if self.worker.is_some() || self.wii_provider.is_some() {
+            return;
+        }
         let home = home.to_owned();
         let host = self.host.as_ref().map(|h| h.api.clone());
         let address = self.address.clone();
+        let room_endpoint = self.room_endpoint.clone();
+        let joined = self.guest.as_ref().is_some_and(|(_, pairing, _)| !pairing);
         self.work(ctx, move || {
             let endpoint = if let Some(api) = host {
-                frontend_core::wii_stream::Endpoint::Host(api)
+                Some(frontend_core::wii_stream::Endpoint::Host(api))
+            } else if let Some(endpoint) = room_endpoint {
+                Some(endpoint)
+            } else if joined {
+                Some(frontend_core::wii_stream::Endpoint::guest(&home, &address)?)
             } else {
-                frontend_core::wii_stream::Endpoint::guest(&home, &address)?
+                None
             };
-            frontend_core::wii_stream::Provider::start(&home, endpoint).map(Event::WiiConnected)
+            match endpoint {
+                Some(endpoint) => frontend_core::wii_stream::Provider::start(&home, endpoint),
+                None => frontend_core::wii_stream::Provider::discover(&home),
+            }
+            .map(Event::WiiConnected)
         });
+    }
+
+    pub fn wii_connected(&self) -> bool {
+        self.wii_provider.is_some()
+    }
+
+    pub fn wii_in_lobby(&self) -> bool {
+        self.host.is_some() || self.room_endpoint.is_some()
+    }
+
+    pub fn release_wii_for_local_game(&mut self) {
+        // Drop waits for the helper to exit before Dolphin opens the same devices.
+        self.wii_provider = None;
+    }
+
+    pub fn install_wii_tools(&mut self, home: &Path) {
+        if self.busy() || self.wii_connected() {
+            return;
+        }
+        match remote_play::setup(home, false) {
+            Ok(process) => {
+                self.setup = Some(process);
+                self.status = "Installing Wii connection tools…".into();
+                self.error = false;
+            }
+            Err(error) => self.feedback(Err(error), ""),
+        }
     }
 
     fn room_editor(&mut self, ui: &mut egui::Ui, game_running: bool) {
@@ -1662,10 +1764,13 @@ impl LanPlay {
         }
     }
 
-    fn wii_connection_panel(&mut self, ui: &mut egui::Ui) -> bool {
+    pub fn wii_connection_panel(&mut self, ui: &mut egui::Ui, can_connect: bool) -> bool {
         let mut connect = false;
         egui::CollapsingHeader::new("Wii Remotes").default_open(true).show(ui,|ui|{
-            ui.label("Connect your remotes, then assign them to player slots.");
+            ui.label("Connect and test up to four remotes before starting a game.");
+            ui.label("Press the red SYNC button inside each remote’s battery cover.");
+            if self.error { ui.colored_label(egui::Color32::LIGHT_RED, &self.status); }
+            if self.worker.is_some() || self.setup.is_some() { ui.spinner(); }
             ui.collapsing("Connection help", |ui| {
                 ui.label("Close other Wii emulators before connecting. Press each remote’s red SYNC button.");
                 ui.label("DolphinBar: select Mode 4 and press SYNC on the bar and remote. Otherwise use Windows Bluetooth with a powered sensor bar.");
@@ -1674,6 +1779,7 @@ impl LanPlay {
             });
             let mut stop=false;
             if let Some(provider)=&self.wii_provider {
+                ui.ctx().request_repaint_after(Duration::from_millis(50));
                 ui.label(provider.status());
                 let snapshot=provider.snapshot();ui.label(snapshot.status);
                 for sample in snapshot.samples {
@@ -1682,7 +1788,9 @@ impl LanPlay {
                         if sample.age_ms>=250 {ui.label("Waiting for input");}
                         else {
                             if sample.buttons&8!=0 {ui.colored_label(egui::Color32::LIGHT_GREEN,"A pressed");}
-                            ui.label(format!("{} IR points · {}",sample.ir.iter().flatten().count(),if sample.gyro_valid{"MotionPlus reporting"}else{"No fresh MotionPlus report"}));
+                            ui.label(format!("{} IR points · {}",sample.ir.iter().flatten().count(),if sample.gyro_valid{"MotionPlus ready"}else{"MotionPlus: waiting for input"}));
+                            ui.label(format!("Buttons: {}", wii_buttons(sample.buttons)));
+                            if sample.accel_valid { ui.label(format!("Motion: {:.2}, {:.2}, {:.2} g", sample.accel[0], sample.accel[1], sample.accel[2])); }
                         }
                     });
                     ui.indent((&sample.device,"nunchuk"),|ui|{
@@ -1699,14 +1807,14 @@ impl LanPlay {
                     });
                     ui.separator();
                 }
-                ui.small("Hold A to identify a remote. Check its player light after assigning it.");
+                ui.small("Hold A to identify a remote. Player slots are assigned in the lobby or game.");
                 stop=ui.button("Disconnect remotes").clicked();
             } else {
-                let ready=self.worker.is_none() && (self.host.is_some() || self.room_endpoint.is_some() || self.join_tab && self.guest.as_ref().is_some_and(|(_,pairing,_)| !pairing));
+                let ready=can_connect && self.worker.is_none() && self.setup.is_none();
                 if ui.add_enabled(ready,egui::Button::new("Connect remotes")).clicked() {
                     connect = true;
                 }
-                ui.small("Open or join a lobby, select Connect remotes, then press each remote’s red SYNC button.");
+                ui.small(if can_connect { "No game, lobby or Tailscale sign-in is needed to connect." } else { "Close the local game before connecting here. The running game manages its remotes." });
             }
             if stop {self.wii_provider=None;}
         });
@@ -1783,7 +1891,8 @@ impl LanPlay {
         let row_height = width * 0.62 + 80.0;
         egui::ScrollArea::vertical()
             .id_salt("multiplayer_game_cards")
-            .max_height(290.0)
+            .auto_shrink([false, false])
+            .max_height(ui.available_height())
             .show_rows(ui, row_height, games.len().div_ceil(columns), |ui, rows| {
                 let first = rows.start * columns;
                 let last = (rows.end * columns).min(games.len());
@@ -1820,7 +1929,11 @@ impl LanPlay {
                                                     || i.key_pressed(egui::Key::Space)
                                             });
                                         if response.clicked() || keyboard {
+                                            if self.game_id != game.id {
+                                                self.options.manual_limit = None;
+                                            }
                                             self.game_id = game.id.clone();
+                                            self.choosing_game = false;
                                         }
                                         ui.small(if reason.is_some() {
                                             "Remote play unavailable"
@@ -1874,6 +1987,10 @@ impl LanPlay {
             self.feedback(Err("Saved keyboard controls could not be loaded. Review and explicitly save controls before joining; your file was preserved.".into()),"");
             return;
         }
+        if let Err(error) = self.save_keyboard(home) {
+            self.feedback(Err(error), "");
+            return;
+        }
         let target = self.selected_target();
         let home = home.to_owned();
         let address = self.address.clone();
@@ -1885,7 +2002,6 @@ impl LanPlay {
             if let Some(target) = &target {
                 target.validate()?;
             }
-            layout.save(&home)?;
             remote_play::prepare_client(&home, &address)?;
             guest_keyboard::apply(&home, &address, &layout)?;
             if let Some(target) = &target {
@@ -2223,6 +2339,13 @@ impl LanPlay {
         }
     }
 
+    fn save_keyboard(&mut self, home: &Path) -> Result<()> {
+        self.keyboard.save(home)?;
+        self.keyboard_load_failed = false;
+        self.keyboard_dirty = false;
+        self.capturing = None;
+        Ok(())
+    }
     fn keyboard_editor(&mut self, ui: &mut egui::Ui, home: &Path) {
         self.load_keyboard(home);
         ui.separator();
@@ -2271,6 +2394,7 @@ impl LanPlay {
                         } else {
                             self.keyboard.keys[index] = value;
                             self.keyboard_dirty = true;
+                            self.keyboard_needs_apply = true;
                             self.capturing = None;
                         }
                         break;
@@ -2297,16 +2421,15 @@ impl LanPlay {
                     let mut button = egui::Button::new(name).min_size(egui::vec2(110.0, 24.0));
                     if held { button = button.fill(egui::Color32::from_rgb(36,100,76)); }
                     if ui.add(button).clicked() { self.capturing = Some(index); }
-                    if ui.small_button("Clear").clicked() { self.keyboard.keys[index] = 0; self.keyboard_dirty = true; self.capturing = None; }
+                    if ui.small_button("Clear").clicked() { self.keyboard.keys[index] = 0; self.keyboard_dirty = true; self.keyboard_needs_apply = true; self.capturing = None; }
                     ui.end_row();
                 }
             });
-            ui.horizontal(|ui| {
-                if ui.button("Restore defaults").clicked() { self.keyboard = Layout::default(); self.keyboard_dirty = true; self.capturing = None; }
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Restore defaults").clicked() { self.keyboard = Layout::default(); self.keyboard_dirty = true; self.keyboard_needs_apply = true; self.capturing = None; }
                 let valid = self.keyboard.validate();
                 if ui.add_enabled(valid.is_ok(), egui::Button::new("Save on this PC")).clicked() {
-                    let result=self.keyboard.save(home);
-                    if result.is_ok(){self.keyboard_load_failed=false;}
+                    let result=self.save_keyboard(home);
                     self.feedback(result, "Keyboard controls saved. Join again or click Apply to current session to use them.");
                 }
                 if ui.add_enabled(valid.is_ok() && self.guest.as_ref().is_some_and(|(_, pair, _)| !pair), egui::Button::new("Apply to current session")).clicked() {
@@ -2314,7 +2437,7 @@ impl LanPlay {
                     let layout = self.keyboard.clone(); let home = home.to_owned(); let address = self.address.clone();
                     let target=self.active_target.clone();
                     let address=target.as_ref().map(|t|t.ip.to_string()).unwrap_or(address);
-                    self.work(ui.ctx(), move || { if let Some(target)=target {target.validate()?;} layout.save(&home)?; guest_keyboard::apply(&home, &address, &layout)?; Ok(Event::KeyboardApplied) });
+                    self.work(ui.ctx(), move || { if let Some(target)=target {target.validate()?;} guest_keyboard::apply(&home, &address, &layout)?; layout.save(&home)?; Ok(Event::KeyboardApplied) });
                 }
             });
         });
@@ -2323,7 +2446,35 @@ impl LanPlay {
         }
         if self.keyboard_dirty {
             ui.small("Unsaved keybinds. Save and apply to use them in the game.");
+        } else if self.keyboard_needs_apply
+            && self.guest.as_ref().is_some_and(|(_, pairing, _)| !pairing)
+        {
+            ui.small("Saved on this PC. Apply to current session to use these controls now.");
         }
+    }
+}
+
+fn wii_buttons(bits: u16) -> String {
+    let names: Vec<_> = [
+        ("A", 8),
+        ("B", 4),
+        ("1", 2),
+        ("2", 1),
+        ("+", 0x1000),
+        ("−", 0x10),
+        ("Home", 0x80),
+        ("Up", 0x800),
+        ("Down", 0x400),
+        ("Left", 0x100),
+        ("Right", 0x200),
+    ]
+    .into_iter()
+    .filter_map(|(name, bit)| (bits & bit != 0).then_some(name))
+    .collect();
+    if names.is_empty() {
+        "None pressed".into()
+    } else {
+        names.join(" · ")
     }
 }
 
@@ -2378,6 +2529,127 @@ fn input_choice(ui: &mut egui::Ui, id: impl std::hash::Hash, controller: &mut i8
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[cfg(windows)]
+    #[ignore = "Runs installed verified Wii helper; set MULTICONSOLE_WII_TEST_HOME"]
+    fn preconnected_remotes_survive_pairing_and_block_runtime_repair() {
+        let home =
+            PathBuf::from(std::env::var_os("MULTICONSOLE_WII_TEST_HOME").expect("test home"));
+        let ctx = egui::Context::default();
+        let mut page = LanPlay::default();
+        page.connect_wii(&home, &ctx);
+        assert!(
+            page.busy(),
+            "pending connection must block local game launch"
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while page.worker.is_some() {
+            page.poll(false, &ctx);
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(page.wii_connected(), "{}", page.status);
+        page.finish_guest_view(true);
+        assert!(page.wii_connected(), "pairing must not disconnect remotes");
+        page.install_wii_tools(&home);
+        assert!(
+            page.setup.is_none(),
+            "repair must not overwrite active helper"
+        );
+        page.connect_wii(&home, &ctx);
+        assert!(page.worker.is_none(), "do not start a duplicate helper");
+        page.release_wii_for_local_game();
+        assert!(!page.wii_connected());
+    }
+
+    #[test]
+    fn remote_picker_uses_full_viewport_on_lan_and_online() {
+        let home = tempfile::tempdir().unwrap();
+        let mut store = Store::open(home.path()).unwrap();
+        store.library.games = (0..40)
+            .map(|i| Game {
+                id: format!("fixture-{i}"),
+                title: format!("Game {i:02}"),
+                system: "n64".into(),
+                profile_id: "n64".into(),
+                path: home.path().join(format!("{i}.z64")),
+                favorite: false,
+                added_at: 0,
+                last_played: None,
+            })
+            .collect();
+        for internet in [false, true] {
+            for size in [
+                egui::vec2(900., 640.),
+                egui::vec2(1180., 780.),
+                egui::vec2(1920., 1080.),
+            ] {
+                let mut page = LanPlay {
+                    internet,
+                    ..Default::default()
+                };
+                let mut thumbnails = crate::thumbnails::Thumbnails::default();
+                let ctx = egui::Context::default();
+                let mut measured = None;
+                let _ = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::SidePanel::left("sidebar")
+                            .exact_width(245.)
+                            .show(ctx, |_| {});
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            ui.add_space(110.);
+                            let viewport = ui.available_rect_before_wrap();
+                            page.show_page(ui, &store, false, &mut thumbnails);
+                            measured = Some((viewport, ui.min_rect()));
+                        });
+                    },
+                );
+                let (viewport, used) = measured.unwrap();
+                assert!(
+                    (viewport.bottom() - used.bottom()).abs() < 2.,
+                    "picker collapsed: {size:?} {used:?}"
+                );
+                assert!(
+                    used.right() <= viewport.right() + 1.,
+                    "horizontal overflow at {size:?}"
+                );
+                assert!(
+                    used.bottom() <= viewport.bottom() + 1.,
+                    "vertical overflow at {size:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn saving_guest_bindings_clears_only_persisted_edits() {
+        let home = tempfile::tempdir().unwrap();
+        let mut page = LanPlay {
+            keyboard_dirty: true,
+            keyboard_needs_apply: true,
+            ..Default::default()
+        };
+        page.save_keyboard(home.path()).unwrap();
+        assert!(!page.has_unsaved_edits());
+        assert!(page.keyboard_needs_apply);
+        assert_eq!(Layout::load(home.path()).unwrap(), page.keyboard);
+        page.keyboard.keys[0] = 0x43;
+        page.keyboard_dirty = true;
+        let path = home.path().join("remote-play/guest-keyboard.json");
+        let before = std::fs::read(&path).unwrap();
+        std::fs::rename(&path, path.with_extension("backup")).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(page.save_keyboard(home.path()).is_err());
+        assert!(page.has_unsaved_edits());
+        assert_eq!(
+            std::fs::read(path.with_extension("backup")).unwrap(),
+            before
+        );
+    }
 
     fn pending_request(id: &str) -> Pairing {
         Pairing {

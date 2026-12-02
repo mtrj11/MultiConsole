@@ -8,7 +8,7 @@ use std::{
     process::{Child, Command, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
+        mpsc, Arc, Mutex,
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -328,10 +328,34 @@ pub struct Provider {
     worker: Option<JoinHandle<()>>,
     snapshot: Arc<Mutex<(Snapshot, Instant)>>,
     status: Arc<Mutex<String>>,
+    endpoint: mpsc::Sender<Endpoint>,
+    attached: AtomicBool,
+    alive: Arc<AtomicBool>,
 }
 impl Provider {
     pub fn start(home: &Path, endpoint: Endpoint) -> Result<Self> {
-        crate::remote_play::verify_game_only(home)?;
+        Self::start_inner(home, Some(endpoint))
+    }
+    /// Connect and test physical remotes without a game, host or network session.
+    pub fn discover(home: &Path) -> Result<Self> {
+        Self::start_inner(home, None)
+    }
+    pub fn attach(&self, endpoint: Endpoint) -> Result<()> {
+        if !self.alive.load(Ordering::Relaxed) {
+            return Err("Wii connection stopped. Disconnect and connect again.".into());
+        }
+        if self.attached.swap(true, Ordering::Relaxed) {
+            return Err(
+                "These remotes are already connected to a lobby. Leave it before joining another."
+                    .into(),
+            );
+        }
+        self.endpoint
+            .send(endpoint)
+            .map_err(|_| "Wii connection stopped. Disconnect and connect again.".into())
+    }
+    fn start_inner(home: &Path, mut endpoint: Option<Endpoint>) -> Result<Self> {
+        crate::remote_play::verify_wii_input(home)?;
         let executable = crate::remote_play::runtime_root(home).join("GameOnly/wii-input.exe");
         let mut command = Command::new(&executable);
         command
@@ -354,6 +378,8 @@ impl Provider {
         let stdout = child.stdout.take().ok_or("Wii helper has no output pipe")?;
         let mut stdin = child.stdin.take().ok_or("Wii helper has no control pipe")?;
         let snapshot = Arc::new(Mutex::new((Snapshot::default(), Instant::now())));
+        let alive = Arc::new(AtomicBool::new(true));
+        let reader_alive = alive.clone();
         let reader_snapshot = snapshot.clone();
         thread::spawn(move || {
             let mut reader = BufReader::new(stdout);
@@ -383,12 +409,22 @@ impl Provider {
                 state.0.status =
                     "Controller helper stopped. Reconnect controllers to try again.".into();
             }
+            reader_alive.store(false, Ordering::Relaxed);
         });
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
         let state = snapshot.clone();
-        let status = Arc::new(Mutex::new("Waiting for the Wii lobby…".into()));
+        let status = Arc::new(Mutex::new(
+            if endpoint.is_some() {
+                "Connecting to the Wii lobby…"
+            } else {
+                "Connect up to four remotes. No game or lobby is needed."
+            }
+            .into(),
+        ));
         let message = status.clone();
+        let attached = AtomicBool::new(endpoint.is_some());
+        let (endpoint_send, endpoint_receive) = mpsc::channel();
         let worker = thread::spawn(move || {
             let mut lease: Option<Lease> = None;
             let mut seq = 0u64;
@@ -396,9 +432,23 @@ impl Provider {
             let mut last_leds = String::new();
             let mut peer_checked = Instant::now();
             while !flag.load(Ordering::Relaxed) {
+                if let Ok(next) = endpoint_receive.try_recv() {
+                    // A new authenticated session must acquire its own lease. Never
+                    // carry player assignments or sequence numbers between lobbies.
+                    endpoint = Some(next);
+                    lease = None;
+                    seq = 0;
+                    last_leds.clear();
+                    peer_checked = Instant::now() - Duration::from_secs(6);
+                    let _ = writeln!(stdin, "{{\"leds\":{{}},\"nunchuk\":{{}}}}");
+                }
+                let Some(endpoint) = endpoint.as_ref() else {
+                    thread::sleep(Duration::from_millis(20));
+                    continue;
+                };
                 let result = (|| -> Result<()> {
                     if peer_checked.elapsed() > Duration::from_secs(5) {
-                        if let Endpoint::Guest { address, .. } = &endpoint {
+                        if let Endpoint::Guest { address, .. } = endpoint {
                             crate::remote_play::peer_address(address)?;
                         }
                         peer_checked = Instant::now();
@@ -485,7 +535,7 @@ impl Provider {
                     thread::sleep(Duration::from_millis(10));
                 }
             }
-            if let Some(lease) = lease {
+            if let (Some(lease), Some(endpoint)) = (lease, endpoint) {
                 let _=endpoint.request(Some(serde_json::json!({"v":2,"session":lease.session,"epoch":lease.epoch,"sequence":seq.saturating_add(1),"samples":[]})));
             }
         });
@@ -497,6 +547,9 @@ impl Provider {
             worker: Some(worker),
             snapshot,
             status,
+            endpoint: endpoint_send,
+            attached,
+            alive,
         })
     }
     pub fn snapshot(&self) -> Snapshot {
@@ -533,6 +586,85 @@ impl Drop for Provider {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn standalone_helper_rejects_missing_or_changed_executable() {
+        let home = tempfile::tempdir().unwrap();
+        assert!(Provider::discover(home.path())
+            .err()
+            .unwrap()
+            .contains("Install"));
+        let helper = crate::remote_play::runtime_root(home.path()).join("GameOnly/wii-input.exe");
+        std::fs::create_dir_all(helper.parent().unwrap()).unwrap();
+        std::fs::write(&helper, b"changed executable").unwrap();
+        assert!(Provider::discover(home.path())
+            .err()
+            .unwrap()
+            .contains("verification"));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    #[ignore = "Runs installed scanned Wii helper and pre-game host. Set MULTICONSOLE_WII_TEST_HOME; no game or remote is required"]
+    fn standalone_discovery_attaches_to_lobby_without_restarting_helper() {
+        use crate::{multiplayer::LobbyOptions, remote_play};
+        let source = std::path::PathBuf::from(
+            std::env::var_os("MULTICONSOLE_WII_TEST_HOME").expect("test home"),
+        );
+        let home = tempfile::tempdir().unwrap();
+        let original = remote_play::runtime_root(&source).join("GameOnly/wii-input.exe");
+        crate::archive_import::scan_update(&source, &original).unwrap();
+        let helper = remote_play::runtime_root(home.path()).join("GameOnly/wii-input.exe");
+        std::fs::create_dir_all(helper.parent().unwrap()).unwrap();
+        std::fs::copy(original, helper).unwrap();
+        // This empty home has no library, network identity, stream host or game runtime.
+        assert!(!remote_play::game_only_installed(home.path()));
+        let provider = Provider::discover(home.path()).unwrap();
+        let pid = provider.child.id();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while provider.snapshot().status.is_empty() {
+            assert!(Instant::now() < deadline, "helper produced no status");
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert!(
+            provider.snapshot().status.contains("SYNC"),
+            "{}",
+            provider.snapshot().status
+        );
+        assert!(provider.status().contains("No game or lobby"));
+        let host = remote_play::Host::open_room(
+            &source,
+            LobbyOptions {
+                wii: Some(Setup::default()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let endpoint = Endpoint::Host(host.api.clone());
+        provider.attach(endpoint.clone()).unwrap();
+        assert!(
+            provider.attach(endpoint).is_err(),
+            "must not rebind an active session"
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !provider.status().starts_with("Wii input connected.") {
+            assert!(Instant::now() < deadline, "{}", provider.status());
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(provider.child.id(), pid);
+        assert_eq!(host.api.room(None).unwrap().phase, "waiting");
+        let stopped = Instant::now();
+        drop(provider);
+        assert!(stopped.elapsed() < Duration::from_secs(3));
+        host.stop();
+        // Dropping releases the exclusive device mutex, allowing an immediate new connection.
+        let again = Provider::discover(home.path()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while again.snapshot().status.is_empty() {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert!(again.snapshot().status.contains("SYNC"));
+    }
     fn baseline_room() -> serde_json::Value {
         serde_json::json!({"v":1,"session":"a".repeat(32),"revision":1,
             "phase":"waiting","mask":15,"you":"paired-guest","ticket":"b".repeat(32),

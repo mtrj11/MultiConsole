@@ -88,5 +88,6 @@ try {
     exit 0
 } catch {
     Write-Output ('Remote play setup failed: ' + $_.Exception.Message)
+    Write-Output $_.InvocationInfo.PositionMessage
     exit 1
 }

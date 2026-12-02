@@ -312,9 +312,9 @@ pub fn setup(home: &Path, peers: Option<&[Target]>) -> Result<Process> {
     .map_err(|e| e.to_string())?;
     let mut cmd = Command::new("powershell.exe");
     cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
-        .arg(script)
+        .arg(crate::launch::native_path(&script))
         .arg("-RuntimeRoot")
-        .arg(&root);
+        .arg(crate::launch::native_path(&root));
     if let Some(peers) = peers {
         if peers.is_empty() {
             cmd.args(["-Action", "Revoke"]);

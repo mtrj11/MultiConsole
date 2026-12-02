@@ -4,7 +4,7 @@ App versions do not need to match. Remote play depends on compatible streaming
 and controller formats for the session. Only the host runs the game and emulator;
 guests do not need a copy of either.
 
-The v0.1.4 frontend uses the same native streaming runtime as v0.1.3. Both versions
+The v0.1.4 and v0.1.5 frontends use the same native streaming runtime as v0.1.3. These versions
 can use the existing N64, GameCube and Wii paths. This does not add online support
 for the newly listed consoles. An older app cannot gain a new console's remote
 controls simply because the newer host can launch it.
@@ -32,7 +32,7 @@ closed. The recognized baseline names are `keyboard-24-v1`, `wii-lobby-v1`, and
 without a `v` field retain the original v1 meaning. An explicit unknown version
 never falls back to v1.
 
-Requests and native server responses are unchanged in v0.1.4, so existing clients
+Requests and native server responses are unchanged through v0.1.5, so existing clients
 continue to receive the format they understand. Older clients may reject extra
 metadata: do not add fields to their responses without negotiation. A breaking
 input or ownership change needs a new protocol, not just a new app release number.

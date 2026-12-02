@@ -457,6 +457,25 @@ pub fn verify_game_only(home: &Path) -> Result<()> {
     }
     Ok(())
 }
+/// The controller helper is statically linked and can run without Sunshine or a game.
+pub fn verify_wii_input(home: &Path) -> Result<()> {
+    use sha2::{Digest, Sha256};
+    let manifest: Value = serde_json::from_str(GAME_ONLY_MANIFEST).map_err(|e| e.to_string())?;
+    let expected = manifest["support_files"]["wii-input.exe"]
+        .as_str()
+        .ok_or("Wii connection tools are unavailable in this release.")?;
+    let mut file = fs::File::open(runtime_root(home).join("GameOnly/wii-input.exe"))
+        .map_err(|_| "Install multiplayer tools to enable Wii Remote connections.".to_string())?;
+    let mut hash = Sha256::new();
+    std::io::copy(&mut file, &mut hash).map_err(|e| e.to_string())?;
+    if format!("{:x}", hash.finalize()) != expected {
+        return Err(
+            "Wii connection tool failed verification. Repair multiplayer tools before connecting."
+                .into(),
+        );
+    }
+    Ok(())
+}
 pub fn installed(home: &Path) -> bool {
     let root = runtime_root(home);
     fs::read_to_string(root.join("installed.txt"))
@@ -528,15 +547,17 @@ pub fn setup(home: &Path, firewall: bool) -> Result<Process> {
     fs::write(&script, SETUP_SCRIPT).map_err(|e| e.to_string())?;
     let mut cmd = Command::new("powershell.exe");
     cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
-        .arg(script)
+        .arg(crate::launch::native_path(&script))
         .arg("-RuntimeRoot")
-        .arg(&root);
+        .arg(crate::launch::native_path(&root));
     if firewall {
         cmd.arg("-Firewall");
     } else if let Ok(executable) = std::env::current_exe() {
         if let Some(parent) = executable.parent() {
             cmd.arg("-GameOnlyArchive")
-                .arg(parent.join("game-only-runtime.zip"))
+                .arg(crate::launch::native_path(
+                    &parent.join("game-only-runtime.zip"),
+                ))
                 .arg("-GameOnlyHash")
                 .arg(include_str!("../../../resources/game-only-package.sha256").trim());
         }
@@ -949,6 +970,33 @@ pub fn client(home: &Path, address: &str, pin: Option<&str>, hd: bool) -> Result
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    #[test]
+    fn setup_accepts_canonical_windows_paths_before_firewall_preflight() {
+        // Use the actual embedded script and Windows PowerShell 5.1. The missing
+        // runtime stops setup before downloads, elevation or firewall changes.
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("Player's library [QC] with spaces");
+        fs::create_dir_all(&home).unwrap();
+        let home = fs::canonicalize(home).unwrap();
+        let mut process = setup(&home, true).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let status = loop {
+            if let Some(status) = process.poll().unwrap() {
+                break status;
+            }
+            assert!(Instant::now() < deadline, "setup preflight timed out");
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        let log = fs::read_to_string(&process.log).unwrap();
+        assert!(!status.success(), "missing runtime must not allow hosting");
+        assert!(
+            log.contains("Install streaming tools before allowing LAN hosting."),
+            "unexpected setup failure: {log}"
+        );
+        assert!(!home.join("remote-play/installed.txt").exists());
+    }
+
     #[test]
     fn hosting_rejects_windows_builds_without_process_audio() {
         assert!(super::validate_host_build(19045).is_err());

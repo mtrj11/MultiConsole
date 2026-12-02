@@ -187,6 +187,9 @@ impl App {
         style
             .text_styles
             .insert(egui::TextStyle::Button, egui::FontId::proportional(14.0));
+        style
+            .text_styles
+            .insert(egui::TextStyle::Small, egui::FontId::proportional(12.0));
         cc.egui_ctx.set_style(style);
         let (store, startup_error) = match Store::open(&frontend_core::default_home()) {
             Ok(store) => (Some(store), None),
@@ -432,6 +435,13 @@ impl App {
     }
 
     fn launch_mode(&mut self, game: Game, lan: bool) {
+        if !lan && self.lan_play.busy() {
+            self.notice = Some((
+                "Leave or close the multiplayer session before starting another game.".into(),
+                true,
+            ));
+            return;
+        }
         self.native_controls.poll();
         if self.native_controls.is_running() {
             self.notice = Some((
@@ -458,6 +468,9 @@ impl App {
             .then(|| store.settings.wii_controls.clone());
         if game.system == "wii" {
             self.remote_tools.stop();
+            if !lan {
+                self.lan_play.release_wii_for_local_game();
+            }
         }
         let result = (|| {
             let profile = store
@@ -589,7 +602,7 @@ impl App {
                 egui::ScrollArea::vertical()
                     .id_salt("console_filters")
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
-                    .max_height((ui.available_height() - 260.0).max(60.0))
+                    .max_height((ui.available_height() - 208.0).max(60.0))
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 4.0;
@@ -860,11 +873,12 @@ impl App {
                                         .on_hover_text(format!("{}\n{}\nDouble-click to play", game.title, frontend_core::system_name(&game.system)));
                                     let keyboard = response.has_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter) || input.key_pressed(egui::Key::Space));
                                     if response.clicked() || keyboard { self.selected = Some(game.id.clone()); }
-                                    if response.double_clicked() && unavailable.is_none() && self.session.is_none() { play = Some(game.clone()); }
+                                    let launch_busy = self.session.is_some() || self.native_controls.is_running() || self.lan_play.busy();
+                                    if response.double_clicked() && unavailable.is_none() && !launch_busy { play = Some(game.clone()); }
                                     ui.horizontal(|ui| {
-                                        if ui.add_enabled(self.session.is_none() && unavailable.is_none(),
+                                        if ui.add_enabled(!launch_busy && unavailable.is_none(),
                                             egui::Button::new(if unavailable.is_some() { "Setup needed" } else { "▶  Play" }).min_size(Vec2::new(width - 35.0, 28.0)))
-                                            .on_disabled_hover_text(unavailable.as_deref().unwrap_or("A game is already running.")).clicked() {
+                                            .on_disabled_hover_text(unavailable.as_deref().unwrap_or("Close the game or emulator setup, or leave the multiplayer session, before playing another game.")).clicked() {
                                             play = Some(game.clone()); self.selected = Some(game.id.clone());
                                         }
                                         if game.favorite { ui.label(RichText::new("★").color(ACCENT)).on_hover_text("Favorite"); }
@@ -889,8 +903,8 @@ impl App {
         let Some(store) = &mut self.store else {
             return;
         };
-        let Some(game) = store
-            .library
+        let mut library = store.library.clone();
+        let Some(game) = library
             .games
             .iter_mut()
             .find(|g| Some(&g.id) == self.selected.as_ref())
@@ -1027,13 +1041,16 @@ impl App {
                 self.notice = Some((error, true));
             }
         }
+        let removed = remove.is_some();
         if let Some(id) = remove {
-            store.library.games.retain(|g| g.id != id);
-            self.selected = None;
+            library.games.retain(|g| g.id != id);
             dirty = true;
         }
         if dirty {
-            let result = store.save_library();
+            let result = store.commit_library(library);
+            if result.is_ok() && removed {
+                self.selected = None;
+            }
             self.notify(result, "Library updated.");
         }
     }
@@ -1051,77 +1068,89 @@ impl App {
         let Some(store) = &self.store else {
             return;
         };
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            for profile in &store.settings.profiles {
-                surface().show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(frontend_core::system_name(&profile.system))
-                                .size(21.0)
-                                .strong(),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button("Edit emulator").clicked() {
-                                self.editor = Some(ProfileEditor::new(Some(profile)));
-                            }
-                        });
-                    });
-                    ui.label(&profile.name);
-                    if let Some(preset) = frontend_core::core_presets()
-                        .iter()
-                        .find(|p| p.id == profile.id)
-                    {
-                        egui::CollapsingHeader::new("Setup requirements")
-                            .id_salt(("setup_requirements", &profile.id))
-                            .show(ui, |ui| {
-                                ui.label(&preset.setup);
-                            });
-                        ui.hyperlink_to("Setup guide", &preset.docs);
-                    }
-                    match store.settings.readiness(profile) {
-                        Ok(()) => {
-                            ui.label(RichText::new("Emulator files found").color(ACCENT));
-                        }
-                        Err(error) => {
-                            ui.label(RichText::new(error).color(Color32::LIGHT_YELLOW));
-                        }
-                    }
-                    ui.push_id(&profile.id, |ui| {
-                        ui.collapsing("Technical details", |ui| {
-                            let (kind, path) = match &profile.backend {
-                                Backend::Libretro { core_path } => {
-                                    ("Libretro / RetroArch host", core_path)
-                                }
-                                Backend::Standalone { executable, .. } => {
-                                    ("Standalone emulator", executable)
-                                }
-                            };
-                            ui.label(RichText::new(kind).size(12.0).color(MUTED));
+        egui::ScrollArea::vertical()
+            .id_salt("emulators_page")
+            .show(ui, |ui| {
+                for profile in &store.settings.profiles {
+                    surface().show(ui, |ui| {
+                        ui.horizontal(|ui| {
                             ui.label(
-                                RichText::new(path.display().to_string())
-                                    .size(11.0)
-                                    .color(MUTED),
+                                RichText::new(frontend_core::system_name(&profile.system))
+                                    .size(21.0)
+                                    .strong(),
                             );
-                            ui.label(
-                                RichText::new(format!("Files: {}", profile.extensions.join(", ")))
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui.button("Edit emulator").clicked() {
+                                        self.editor = Some(ProfileEditor::new(Some(profile)));
+                                    }
+                                },
+                            );
+                        });
+                        ui.label(&profile.name);
+                        if let Some(preset) = frontend_core::core_presets()
+                            .iter()
+                            .find(|p| p.id == profile.id)
+                        {
+                            egui::CollapsingHeader::new("Setup requirements")
+                                .id_salt(("setup_requirements", &profile.id))
+                                .show(ui, |ui| {
+                                    ui.label(&preset.setup);
+                                });
+                            ui.hyperlink_to("Setup guide", &preset.docs);
+                        }
+                        match store.settings.readiness(profile) {
+                            Ok(()) => {
+                                ui.label(RichText::new("Emulator files found").color(ACCENT));
+                            }
+                            Err(error) => {
+                                ui.label(RichText::new(error).color(Color32::LIGHT_YELLOW));
+                            }
+                        }
+                        ui.push_id(&profile.id, |ui| {
+                            ui.collapsing("Technical details", |ui| {
+                                let (kind, path) = match &profile.backend {
+                                    Backend::Libretro { core_path } => {
+                                        ("Libretro / RetroArch host", core_path)
+                                    }
+                                    Backend::Standalone { executable, .. } => {
+                                        ("Standalone emulator", executable)
+                                    }
+                                };
+                                ui.label(RichText::new(kind).size(12.0).color(MUTED));
+                                ui.label(
+                                    RichText::new(path.display().to_string())
+                                        .size(11.0)
+                                        .color(MUTED),
+                                );
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Files: {}",
+                                        profile.extensions.join(", ")
+                                    ))
                                     .size(12.0)
                                     .color(MUTED),
-                            );
+                                );
+                            });
                         });
                     });
-                });
-                ui.add_space(12.0);
-            }
-            ui.add_space(10.0);
-            ui.label(
-                RichText::new("Having trouble launching a game? Check its emulator setup guide.")
+                    ui.add_space(12.0);
+                }
+                ui.add_space(10.0);
+                ui.label(
+                    RichText::new(
+                        "Having trouble launching a game? Check its emulator setup guide.",
+                    )
                     .color(MUTED),
-            );
-        });
+                );
+            });
     }
 
     fn settings_page(&mut self, ui: &mut egui::Ui) {
-        egui::ScrollArea::vertical().show(ui, |ui| self.settings_content(ui));
+        egui::ScrollArea::vertical()
+            .id_salt("settings_page")
+            .show(ui, |ui| self.settings_content(ui));
     }
 
     fn settings_content(&mut self, ui: &mut egui::Ui) {
@@ -1234,10 +1263,11 @@ impl App {
             });
             if ui.add(primary("Save settings")).clicked() {
                 if let Some(store) = &mut self.store {
-                    store.settings.retroarch = self.runtime_path.trim().into();
-                    store.settings.firmware_dir = self.firmware_path.trim().into();
-                    store.settings.fullscreen = self.fullscreen;
-                    let result = store.save_settings();
+                    let mut settings = store.settings.clone();
+                    settings.retroarch = self.runtime_path.trim().into();
+                    settings.firmware_dir = self.firmware_path.trim().into();
+                    settings.fullscreen = self.fullscreen;
+                    let result = store.commit_settings(settings);
                     self.notify(result, "Settings saved.");
                 }
             }
@@ -1278,7 +1308,7 @@ impl App {
             && ui
                 .add_enabled(
                     !self.controls_editor.editing(),
-                    egui::Button::new("← Back to local multiplayer"),
+                    egui::Button::new("← Back to multiplayer"),
                 )
                 .on_disabled_hover_text("Save or cancel the profile edit first.")
                 .clicked()
@@ -1286,7 +1316,6 @@ impl App {
             self.controls_editor.stop_test();
             self.remote_tools.stop();
             self.page = Page::LanPlay;
-            self.multiplayer_mode = crate::local_play::Mode::Local;
             self.return_to_multiplayer = false;
             return;
         }
@@ -1311,6 +1340,7 @@ impl App {
                             ("n64", "Nintendo 64"),
                             ("gamecube", "GameCube"),
                             ("wii", "Wii"),
+                            ("wiiu", "Wii U"),
                             ("ps1", "PlayStation"),
                             ("psp", "PSP"),
                             ("vita", "PS Vita"),
@@ -1339,13 +1369,17 @@ impl App {
             self.controls_editor.stop_test();
             self.local_play.stop_test();
             if let Some(store) = &self.store {
-                crate::native_controls::show(
-                    ui,
-                    &self.controls_console,
-                    &store.settings.profiles,
-                    self.session.is_some(),
-                    &mut self.native_controls,
-                );
+                egui::ScrollArea::vertical()
+                    .id_salt(("native_controls", &self.controls_console))
+                    .show(ui, |ui| {
+                        crate::native_controls::show(
+                            ui,
+                            &self.controls_console,
+                            &store.settings.profiles,
+                            self.session.is_some() || self.lan_play.busy(),
+                            &mut self.native_controls,
+                        );
+                    });
             }
             return;
         }
@@ -1382,7 +1416,7 @@ impl App {
             }
             let profile_save = self.controls_editor.profile_actions(ui, console);
             let save = egui::ScrollArea::vertical()
-                .id_salt("console_controls")
+                .id_salt(("console_controls", &self.controls_console))
                 .show(ui, |ui| {
                     self.controls_editor.show(
                         ui,
@@ -1461,14 +1495,32 @@ impl App {
                 ui,
                 &games,
                 crate::remote_tools::GameSession {
-                    running: self.session.is_some(),
+                    running: self.session.is_some() || self.native_controls.is_running(),
                     wii: self.session_system.as_deref() == Some("wii"),
                     passthrough: self.session_passthrough,
                 },
                 &mut self.wii_controls,
                 &saved,
+                &mut self.lan_play,
             );
             if let Some(action) = action {
+                if matches!(
+                    action,
+                    crate::remote_tools::Action::Connect
+                        | crate::remote_tools::Action::InstallTools
+                ) {
+                    if self.session.is_none() && !self.native_controls.is_running() {
+                        if let Some(store) = &self.store {
+                            self.remote_tools.stop();
+                            if matches!(action, crate::remote_tools::Action::Connect) {
+                                self.lan_play.connect_wii(&store.home, ui.ctx());
+                            } else {
+                                self.lan_play.install_wii_tools(&store.home);
+                            }
+                        }
+                    }
+                    return;
+                }
                 let result = (|| -> frontend_core::Result<()> {
                     let store = self.store.as_mut().ok_or("Library unavailable")?;
                     if let crate::remote_tools::Action::SaveAndLaunch(game) = &action {
@@ -1496,6 +1548,8 @@ impl App {
                                 Some(("Wii setup saved. Changes apply next launch.".into(), false))
                         }
                         crate::remote_tools::Action::SaveAndLaunch(game) => self.launch(game),
+                        crate::remote_tools::Action::Connect
+                        | crate::remote_tools::Action::InstallTools => unreachable!(),
                     },
                     Err(error) => self.notice = Some((error, true)),
                 }
@@ -1713,53 +1767,64 @@ impl App {
                 .open(&mut open)
                 .collapsible(false)
                 .default_width(550.0)
+                .max_height((ctx.screen_rect().height() - 80.0).max(200.0))
                 .show(ctx, |ui| {
-                    ui.label("Profile ID");
-                    ui.add_enabled(
-                        editor.original_id.is_none(),
-                        egui::TextEdit::singleline(&mut editor.id).hint_text("gba-mgba"),
-                    );
-                    ui.label("Console");
-                    ui.add_enabled_ui(editor.original_id.is_none(), |ui| {
-                        egui::ComboBox::from_id_salt("profile-system")
-                            .selected_text(frontend_core::system_name(&editor.system))
-                            .show_ui(ui, |ui| {
-                                for system in emulator_core::SYSTEMS {
-                                    ui.selectable_value(
-                                        &mut editor.system,
-                                        system.id.into(),
-                                        system.name,
-                                    );
-                                }
+                    egui::ScrollArea::vertical()
+                        .id_salt("emulator_editor")
+                        .max_height((ui.available_height() - 55.0).max(100.0))
+                        .show(ui, |ui| {
+                            ui.label("Profile ID");
+                            ui.add_enabled(
+                                editor.original_id.is_none(),
+                                egui::TextEdit::singleline(&mut editor.id).hint_text("gba-mgba"),
+                            );
+                            ui.label("Console");
+                            ui.add_enabled_ui(editor.original_id.is_none(), |ui| {
+                                egui::ComboBox::from_id_salt("profile-system")
+                                    .selected_text(frontend_core::system_name(&editor.system))
+                                    .show_ui(ui, |ui| {
+                                        for system in emulator_core::SYSTEMS {
+                                            ui.selectable_value(
+                                                &mut editor.system,
+                                                system.id.into(),
+                                                system.name,
+                                            );
+                                        }
+                                    });
                             });
-                    });
-                    ui.label("Display name");
-                    ui.text_edit_singleline(&mut editor.name);
-                    ui.label("File extensions (comma-separated, without dots)");
-                    ui.text_edit_singleline(&mut editor.extensions);
-                    ui.horizontal(|ui| {
-                        ui.selectable_value(&mut editor.standalone, false, "Libretro core");
-                        ui.selectable_value(&mut editor.standalone, true, "Standalone emulator");
-                    });
-                    path_field(
-                        ui,
-                        if editor.standalone {
-                            "Executable"
-                        } else {
-                            "Core library"
-                        },
-                        &mut editor.path,
-                        false,
-                    );
-                    if editor.standalone {
-                        ui.label("Arguments: one per line. Use {rom} for the game path.");
-                        ui.add(
-                            egui::TextEdit::multiline(&mut editor.args)
-                                .desired_rows(3)
-                                .desired_width(f32::INFINITY),
-                        );
-                    }
-                    if ui.add(primary("Save profile")).clicked() {
+                            ui.label("Display name");
+                            ui.text_edit_singleline(&mut editor.name);
+                            ui.label("File extensions (comma-separated, without dots)");
+                            ui.text_edit_singleline(&mut editor.extensions);
+                            ui.horizontal(|ui| {
+                                ui.selectable_value(&mut editor.standalone, false, "Libretro core");
+                                ui.selectable_value(
+                                    &mut editor.standalone,
+                                    true,
+                                    "Standalone emulator",
+                                );
+                            });
+                            path_field(
+                                ui,
+                                if editor.standalone {
+                                    "Executable"
+                                } else {
+                                    "Core library"
+                                },
+                                &mut editor.path,
+                                false,
+                            );
+                            if editor.standalone {
+                                ui.label("Arguments: one per line. Use {rom} for the game path.");
+                                ui.add(
+                                    egui::TextEdit::multiline(&mut editor.args)
+                                        .desired_rows(3)
+                                        .desired_width(f32::INFINITY),
+                                );
+                            }
+                        });
+                    ui.separator();
+                    if ui.add(primary("Save emulator")).clicked() {
                         save = true;
                     }
                 });
@@ -2039,17 +2104,11 @@ impl eframe::App for App {
                         if let Some(store) = &self.store {
                             self.lan_play.select_network(&store.home, self.multiplayer_mode == crate::local_play::Mode::Online);
                             self.lan_play.header(ui);
-                            let action = egui::ScrollArea::vertical()
-                                .auto_shrink([false, false])
-                                .show(ui, |ui| {
-                                    self.lan_play.show(
-                                        ui,
-                                        store,
-                                        self.session.is_some() || self.native_controls.is_running(),
-                                        &mut self.thumbnails,
-                                    )
-                                })
-                                .inner;
+                            let action = self.lan_play.show_page(
+                                ui, store,
+                                self.session.is_some() || self.native_controls.is_running(),
+                                &mut self.thumbnails,
+                            );
                             match action {
                                 Some(crate::lan_play::Action::ConnectWii) => {
                                     self.remote_tools.stop();
@@ -2064,8 +2123,13 @@ impl eframe::App for App {
                                 }
                                 Some(crate::lan_play::Action::WiiControls) => {
                                     self.page = Page::Controllers;
-                                    self.controls_console = "wii".into();
-                                    self.remote_test_page = true;
+                                    if self.controls_editor.editing() {
+                                        self.notice = Some(("Save or cancel the current profile edit before opening Wii Remote setup.".into(), true));
+                                    } else {
+                                        self.controls_console = "wii".into();
+                                        self.remote_test_page = true;
+                                    }
+                                    self.return_to_multiplayer = true;
                                 }
                                 Some(crate::lan_play::Action::Log(path)) => self.open_log(path),
                                 Some(crate::lan_play::Action::StartRoomGame(game)) => {

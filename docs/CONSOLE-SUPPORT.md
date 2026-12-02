@@ -7,6 +7,7 @@ Choose **Controls → Console** for mappings. Saved launcher profiles work with 
 | Game Boy / Color / Advance | mGBA | Named launcher profiles and guided mapping | One controller; link cable not integrated | No |
 | Nintendo 64 / GameCube | Existing bundled cores | Named launcher profiles and guided mapping | Up to four, game dependent | Existing support |
 | Wii | Existing Dolphin core | Existing Wii setup | Existing four-slot setup | Existing motion/pointing support; hardware validation still pending |
+| Wii U | Cemu | Native Input settings and named profiles | Game dependent; choose the required emulated controller | No |
 | PlayStation | Beetle PSX HW | Named launcher profiles; Digital or DualShock | Two by default; up to four with Port 1 Multitap in supported games | No |
 | PSP | PPSSPP | Named launcher profiles and guided mapping | One controller; ad-hoc not integrated | No |
 | PlayStation 2 | PCSX2 | Native named profiles through Settings → Controllers | Two by default; supported games can use Multitap | No |

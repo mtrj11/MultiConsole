@@ -15,9 +15,13 @@ impl Manager {
     pub fn poll(&mut self) {
         if let Some(child) = &mut self.child {
             match child.try_wait() {
-                Ok(Some(_)) => {
+                Ok(Some(status)) => {
                     self.child = None;
-                    self.error = None;
+                    self.error = if status.success() {
+                        None
+                    } else {
+                        Some(format!("The emulator setup exited with {status}. Check its required files in Emulators and try again."))
+                    };
                 }
                 Ok(None) => {}
                 Err(e) => {
@@ -36,6 +40,7 @@ impl Manager {
                 .spawn()
                 .map_err(|e| format!("Could not open {}: {e}", profile.name))?,
         );
+        self.error = None;
         Ok(())
     }
 }
@@ -43,13 +48,25 @@ impl Manager {
 pub fn has_setup(system: &str) -> bool {
     matches!(
         system,
-        "ps2" | "ps3" | "ps4" | "ps5" | "vita" | "xbox" | "xbox360" | "xboxone" | "xboxseries"
+        "wiiu"
+            | "ps2"
+            | "ps3"
+            | "ps4"
+            | "ps5"
+            | "vita"
+            | "xbox"
+            | "xbox360"
+            | "xboxone"
+            | "xboxseries"
     )
 }
 
 pub fn local_multiplayer(profile: &CoreProfile) -> bool {
     matches!(profile.backend, Backend::Standalone { .. })
-        && matches!(profile.system.as_str(), "ps2" | "ps3" | "xbox" | "xbox360")
+        && matches!(
+            profile.system.as_str(),
+            "wiiu" | "ps2" | "ps3" | "xbox" | "xbox360"
+        )
 }
 
 pub fn show(
@@ -71,6 +88,7 @@ pub fn show(
         return;
     }
     let (name, steps, limit, url) = match system {
+        "wiiu" => ("Cemu", "Open Input settings. Choose a controller slot, select the emulated Wii U controller the game needs, then choose your keyboard or gamepad and map its buttons. Save a named profile for each player.", "Local multiplayer depends on the game. Assign each player a separate controller; some games require the Wii U GamePad.", "https://wiki.cemu.info/wiki/Installation_guide"),
         "ps2" => ("PCSX2", "Open Settings → Controllers. Enable SDL, choose a controller port, then use Automatic Mapping or click a button to bind it. Save a named input profile for reuse.", "Two controller ports by default. Enable Multitap only for games that support it; our multiplayer view covers up to four players.", "https://pcsx2.net/docs/configuration/controllers/"),
         "ps3" => ("RPCS3", "Open Pads. Choose a player, select the Keyboard, XInput, DualShock 4 or DualSense handler for your device, then map buttons and save the profile. Repeat for each player.", "Local multiplayer depends on the game. Assign a different device to each player.", "https://rpcs3.net/quickstart"),
         "xbox" => ("xemu", "Open Input. Assign a keyboard or gamepad to each port, then adjust its bindings. Xbox and supported PlayStation controllers can both be used.", "Up to four controllers in games with local multiplayer. Black and White are separate Xbox buttons; check those mappings too.", "https://xemu.app/docs/controller/"),
@@ -80,6 +98,9 @@ pub fn show(
         _ => return,
     };
     ui.heading(format!("{name} controller setup"));
+    if running {
+        ui.label("Close the game or leave the multiplayer session before configuring controllers.");
+    }
     ui.label(steps);
     ui.label(limit);
     ui.small("These settings are saved by the emulator. Online lobbies in MultiConsole currently support N64, GameCube and Wii.");
