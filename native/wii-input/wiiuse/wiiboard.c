@@ -54,7 +54,7 @@ int wii_board_handshake(struct wiimote_t *wm, struct wii_board_t *wb, byte *data
     /*
      * read calibration
      */
-    wiiuse_read_data_sync(wm, 0, WM_EXP_MEM_CALIBR, EXP_HANDSHAKE_LEN, data);
+    if (len < EXP_HANDSHAKE_LEN || !wiiuse_read_data_sync(wm, 0, WM_EXP_MEM_CALIBR, EXP_HANDSHAKE_LEN, data)) return 0;
 
 /* decode data */
 #ifdef WITH_WIIUSE_DEBUG

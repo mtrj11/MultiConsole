@@ -355,13 +355,16 @@ impl Provider {
             .map_err(|_| "Wii connection stopped. Disconnect and connect again.".into())
     }
     fn start_inner(home: &Path, mut endpoint: Option<Endpoint>) -> Result<Self> {
-        crate::remote_play::verify_wii_input(home)?;
-        let executable = crate::remote_play::runtime_root(home).join("GameOnly/wii-input.exe");
-        let mut command = Command::new(&executable);
+        let executable = crate::wii_helper::prepare(home)?;
+        let log_path = home.join("wii-connection.log");
+        crate::archive_import::plain_ancestors(&log_path)?;
+        let mut log = std::fs::File::create(&log_path)
+            .map_err(|e| format!("Cannot open Wii connection log: {e}"))?;
+        let mut command = Command::new(&executable.path);
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            .stderr(Stdio::piped());
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -376,6 +379,29 @@ impl Provider {
             .spawn()
             .map_err(|e| format!("Cannot start Wii controller connection: {e}"))?;
         let stdout = child.stdout.take().ok_or("Wii helper has no output pipe")?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or("Wii helper has no diagnostic pipe")?;
+        thread::spawn(move || {
+            use std::io::{Seek, Write};
+            let mut reader = BufReader::new(stderr);
+            let mut size = 0;
+            loop {
+                let mut line = Vec::new();
+                match reader.by_ref().take(2048).read_until(b'\n', &mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+                if size + line.len() > 65536 {
+                    let _ = log.set_len(0);
+                    let _ = log.rewind();
+                    size = 0;
+                }
+                size += line.len();
+                let _ = log.write_all(&line);
+            }
+        });
         let mut stdin = child.stdin.take().ok_or("Wii helper has no control pipe")?;
         let snapshot = Arc::new(Mutex::new((Snapshot::default(), Instant::now())));
         let alive = Arc::new(AtomicBool::new(true));
@@ -587,22 +613,6 @@ impl Drop for Provider {
 mod tests {
     use super::*;
     #[test]
-    fn standalone_helper_rejects_missing_or_changed_executable() {
-        let home = tempfile::tempdir().unwrap();
-        assert!(Provider::discover(home.path())
-            .err()
-            .unwrap()
-            .contains("Install"));
-        let helper = crate::remote_play::runtime_root(home.path()).join("GameOnly/wii-input.exe");
-        std::fs::create_dir_all(helper.parent().unwrap()).unwrap();
-        std::fs::write(&helper, b"changed executable").unwrap();
-        assert!(Provider::discover(home.path())
-            .err()
-            .unwrap()
-            .contains("verification"));
-    }
-
-    #[test]
     #[cfg(windows)]
     #[ignore = "Runs installed scanned Wii helper and pre-game host. Set MULTICONSOLE_WII_TEST_HOME; no game or remote is required"]
     fn standalone_discovery_attaches_to_lobby_without_restarting_helper() {
@@ -611,11 +621,6 @@ mod tests {
             std::env::var_os("MULTICONSOLE_WII_TEST_HOME").expect("test home"),
         );
         let home = tempfile::tempdir().unwrap();
-        let original = remote_play::runtime_root(&source).join("GameOnly/wii-input.exe");
-        crate::archive_import::scan_update(&source, &original).unwrap();
-        let helper = remote_play::runtime_root(home.path()).join("GameOnly/wii-input.exe");
-        std::fs::create_dir_all(helper.parent().unwrap()).unwrap();
-        std::fs::copy(original, helper).unwrap();
         // This empty home has no library, network identity, stream host or game runtime.
         assert!(!remote_play::game_only_installed(home.path()));
         let provider = Provider::discover(home.path()).unwrap();
@@ -626,7 +631,8 @@ mod tests {
             thread::sleep(Duration::from_millis(50));
         }
         assert!(
-            provider.snapshot().status.contains("SYNC"),
+            provider.snapshot().status.contains("SYNC")
+                || provider.snapshot().status.contains("connected."),
             "{}",
             provider.snapshot().status
         );
@@ -663,7 +669,10 @@ mod tests {
             assert!(Instant::now() < deadline);
             thread::sleep(Duration::from_millis(50));
         }
-        assert!(again.snapshot().status.contains("SYNC"));
+        assert!(
+            again.snapshot().status.contains("SYNC")
+                || again.snapshot().status.contains("connected.")
+        );
     }
     fn baseline_room() -> serde_json::Value {
         serde_json::json!({"v":1,"session":"a".repeat(32),"revision":1,

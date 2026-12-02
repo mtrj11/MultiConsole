@@ -755,10 +755,10 @@ static void handle_expansion(struct wiimote_t *wm, byte *msg)
  */
 void handshake_expansion(struct wiimote_t *wm, byte *data, uint16_t len)
 {
-    uint32_t id;
+    uint32_t id = 0;
     byte val = 0;
     byte buf = 0x00;
-    byte *handshake_buf;
+    byte handshake_buf[EXP_HANDSHAKE_LEN] = {0};
     int gotIt = 0;
 
     int attempt   = 0;
@@ -771,7 +771,9 @@ void handshake_expansion(struct wiimote_t *wm, byte *data, uint16_t len)
      * hoping that it will sort itself out
      */
 
-    while (attempt < 10 && !init_good)
+    const unsigned long started = wiiuse_os_ticks();
+    while (attempt < 3 && !init_good && WIIMOTE_IS_CONNECTED(wm) &&
+           wiiuse_os_ticks() - started < WIIUSE_READ_TIMEOUT)
     {
         /*
          * phase 1 - write 0x55 0x00 to init expansion without encryption
@@ -803,10 +805,12 @@ void handshake_expansion(struct wiimote_t *wm, byte *data, uint16_t len)
         if (WIIMOTE_IS_SET(wm, WIIMOTE_STATE_EXP))
             disable_expansion(wm);
 
-        handshake_buf = (byte *)malloc(EXP_HANDSHAKE_LEN * sizeof(byte));
         /* tell the wiimote to send expansion data */
         WIIMOTE_ENABLE_STATE(wm, WIIMOTE_STATE_EXP);
-        wiiuse_read_data_sync(wm, 0, WM_EXP_MEM_CALIBR, EXP_HANDSHAKE_LEN, handshake_buf);
+        if (!wiiuse_read_data_sync(wm, 0, WM_EXP_MEM_CALIBR, EXP_HANDSHAKE_LEN, handshake_buf)) {
+            id = 0;
+            break;
+        }
 
         id = from_big_endian_uint32_t(handshake_buf + 220);
 
@@ -882,14 +886,14 @@ void handshake_expansion(struct wiimote_t *wm, byte *data, uint16_t len)
         break;
     }
 
-    free(handshake_buf);
-
     if (gotIt)
     {
         WIIMOTE_DISABLE_STATE(wm, WIIMOTE_STATE_EXP_HANDSHAKE);
         WIIMOTE_ENABLE_STATE(wm, WIIMOTE_STATE_EXP);
     } else
     {
+        WIIMOTE_DISABLE_STATE(wm, WIIMOTE_STATE_EXP_HANDSHAKE);
+        WIIMOTE_DISABLE_STATE(wm, WIIMOTE_STATE_EXP);
         WIIUSE_WARNING("Could not handshake with expansion id: 0x%x", id);
     }
 

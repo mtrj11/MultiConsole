@@ -3,10 +3,14 @@
 Open **Controls → Wii → Wii Remote setup → Connect remotes**. The same screen is available from **Connect Wii Remotes** in Local, LAN and Online game selection. No game, lobby or Tailscale sign-in is required to connect on this PC.
 
 1. Close other Wii emulators or input tools.
-2. Choose **Connect remotes**, then press the red SYNC button inside each remote's battery cover.
+2. Choose **Connect remotes**. Press **1 + 2** to reconnect a paired remote, or the red **SYNC** button inside the battery cover for first pairing.
 3. Hold A to identify each remote. The screen shows buttons, motion, pointing and any attached Nunchuk. Pointing requires a powered sensor bar.
 
-For a DolphinBar, use Mode 4 and sync on both the bar and remote. If tools are missing, expand **Connection tools** and choose **Install / repair connection tools**. Disconnect remotes before repairing.
+All four lights stay on while a connected remote is unassigned. A single light identifies its assigned lobby player. The cards distinguish configuration from live controller input.
+
+For a DolphinBar, use Mode 4 and sync on both the bar and remote. The launcher includes the connection helper and verifies and Defender-scans it before use. Multiplayer streaming still needs the multiplayer tools.
+
+If a saved remote will not reconnect using 1 + 2, remove only that Nintendo remote from Windows Bluetooth settings, then pair again with red SYNC. Connection diagnostics are saved to `wii-connection.log` in the app data folder. No adapter driver changes are needed for this step.
 
 ## Local games
 
@@ -20,4 +24,4 @@ Remotes connected before opening or joining a Wii lobby stay with the same helpe
 
 Pre-game connection uses Standard Bluetooth. USB Bluetooth passthrough connects inside a running game. No Bluetooth drivers are changed by this feature.
 
-Automated tests cover discovery without a library or host, attachment to an authenticated waiting lobby without restarting the helper, pairing cleanup, exclusive-device release and blocking runtime repair while connected. Physical Remote Plus, DolphinBar, motion/pointing and the local emulator handoff still need hardware validation. Online Wii input remains experimental.
+Automated tests cover discovery without a library or host, attachment to an authenticated waiting lobby without restarting the helper, pairing cleanup, exclusive-device release, blocking runtime repair while connected, and failed/partial calibration replies. A physical Nintendo RVL-CNT-01 paired and produced acceleration reports after its stale Windows pairing was removed. Buttons, pointing, Remote Plus, DolphinBar, extensions and local emulator handoff still need hardware validation. Online Wii input remains experimental. Connecting a new remote can briefly interrupt input while its handshake completes; connect players before starting the game.

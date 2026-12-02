@@ -3,6 +3,7 @@
 #include <winsock2.h>
 #include <windows.h>
 #include <bluetoothapis.h>
+#include <bthdef.h>
 #include <bcrypt.h>
 #include "wiiuse/wiiuse.h"
 #include <nlohmann/json.hpp>
@@ -17,7 +18,6 @@
 #include <thread>
 using json=nlohmann::json;
 std::atomic<bool> stopping=false;
-std::atomic<bool> discovering=true;
 std::mutex command_mutex;
 std::map<std::string,unsigned> leds;
 std::map<std::string,bool> nunchuks;
@@ -31,8 +31,7 @@ std::string identity(const char *path) {
 }
 void pair_remotes() {
   // Exact Nintendo names only. No pairing removal or driver replacement; enable HID service.
-  const GUID hid={0x00001124,0,0x1000,{0x80,0,0,0x80,0x5f,0x9b,0x34,0xfb}};
-  for(unsigned attempt=0;attempt<12 && !stopping;++attempt) {
+  while(!stopping) {
     BLUETOOTH_FIND_RADIO_PARAMS rp={sizeof(rp)};HANDLE radio=nullptr;
     auto radios=BluetoothFindFirstRadio(&rp,&radio);
     if(radios) {do {
@@ -44,18 +43,21 @@ void pair_remotes() {
       if(found) {do {
         if(stopping)break;
         if(wcscmp(d.szName,L"Nintendo RVL-CNT-01") && wcscmp(d.szName,L"Nintendo RVL-CNT-01-TR"))continue;
+        std::cerr<<"Wii Remote found: connected="<<d.fConnected<<" authenticated="<<d.fAuthenticated<<" remembered="<<d.fRemembered<<std::endl;
         if(d.fConnected)continue;
         if(!d.fAuthenticated) {
           WCHAR pin[6];for(unsigned i=0;i<6;++i)pin[i]=ri.address.rgBytes[i];
-          if(BluetoothAuthenticateDevice(nullptr,radio,&d,pin,6)!=ERROR_SUCCESS)continue;
+          auto auth=BluetoothAuthenticateDevice(nullptr,radio,&d,pin,6);
+          std::cerr<<"Bluetooth authentication: "<<auth<<std::endl;
+          if(auth==ERROR_SUCCESS) { GUID services[16]; DWORD count=16; auto result=BluetoothEnumerateInstalledServices(radio,&d,&count,services); std::cerr<<"Bluetooth services: "<<result<<std::endl; }
         }
-        BluetoothSetServiceState(radio,&d,&hid,BLUETOOTH_SERVICE_ENABLE);
+        auto service=BluetoothSetServiceState(radio,&d,&HumanInterfaceDeviceServiceClass_UUID,BLUETOOTH_SERVICE_ENABLE);
+        std::cerr<<"Bluetooth HID enable: "<<service<<std::endl;
       } while(BluetoothFindNextDevice(found,&d));BluetoothFindDeviceClose(found);}
       CloseHandle(radio);
     } while(!stopping && BluetoothFindNextRadio(radios,&radio));BluetoothFindRadioClose(radios);}
     for(unsigned i=0;i<10 && !stopping;++i)Sleep(100);
   }
-  discovering=false;
 }
 int main() {
   HANDLE exclusive=CreateMutexW(nullptr,TRUE,L"Local\\MultiConsoleWiiInputProvider");
@@ -100,7 +102,8 @@ int main() {
         wiiuse_motion_sensing(wm[i],1);wiiuse_set_ir(wm[i],1);
         configured[i]=true;
       }
-      unsigned light=0;bool nunchuk=false;{std::lock_guard lock(command_mutex);if(leds.contains(ids[i]))light=leds[ids[i]]<<4;if(nunchuks.contains(ids[i]))nunchuk=nunchuks[ids[i]];}
+      // All four lights mean connected but unassigned; one light identifies a player.
+      unsigned light=0xf0;{std::lock_guard lock(command_mutex);if(leds.contains(ids[i]))light=leds[ids[i]]<<4;}
       if(configured[i] && wm[i]->leds!=light)wiiuse_set_leds(wm[i],light);
       const int target=EXP_MOTION_PLUS_NUNCHUK; // Detect physical attachments even before a slot is chosen.
       if(configured[i] && WIIMOTE_IS_SET(wm[i],WIIMOTE_STATE_MPLUS_PRESENT) && wm[i]->exp.type!=target && now-extension_retry[i]>1500 && !WIIMOTE_IS_SET(wm[i],WIIMOTE_STATE_EXP_HANDSHAKE)) {
@@ -134,7 +137,7 @@ int main() {
           {"nunchuk_accel_valid",nc_motion},{"nunchuk_accel",{nc?bounded(nc->gforce.x,16):0.f,nc?bounded(nc->gforce.y,16):0.f,nc?bounded(nc->gforce.z,16):1.f}},
           {"ir",ir},{"stick",{nc?bounded(nc->js.x,1):0.f,nc?bounded(-nc->js.y,1):0.f}},{"nunchuk_buttons",nc?static_cast<unsigned>(nc->btns&3):0u}});
       }
-      const char *status=discovering ? "Press red SYNC to connect. DolphinBar users: select Mode 4 and press SYNC on both bar and remote. Keep remotes still while MotionPlus initializes; pointing needs a powered sensor bar." : "Bluetooth search finished. To pair another new remote, disconnect and reconnect Wii controls, then press red SYNC. Connected remotes keep working.";
+      const char *status=samples.empty()?"Searching for Wii Remotes. Press 1 + 2 to reconnect, or red SYNC for first pairing.":"Wii Remote connected. All four lights mean unassigned; choose a player in the lobby.";
       std::cout<<json{{"samples",samples},{"status",status}}.dump()<<std::endl;
       emitted=now;
     }

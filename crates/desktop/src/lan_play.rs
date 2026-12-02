@@ -1186,15 +1186,17 @@ impl LanPlay {
                         }
                     });
                     if let Some(wii)=&mut self.options.wii {
-                        for (index,local) in wii.local.iter_mut().enumerate().take(self.options.players as usize) {
+                        crate::wii_cards::grid(ui, "host_wii_cards", |ui, index| {
+                            let active = index < self.options.players as usize;
+                            crate::wii_cards::remote(ui, active, false);
+                            if !active { ui.label("Not playing"); return; }
+                            let local = &mut wii.local[index];
                             ui.horizontal_wrapped(|ui|{
-                                ui.label(format!("Player {}",index+1));
                                 ui.selectable_value(local,true,"This PC");
                                 ui.selectable_value(local,false,"Friend's PC");
-                                ui.label("Wii Remote");
-
                             });
-                        }
+                            ui.small("Choose a remote in the lobby");
+                        });
                         ui.small("Assign Wii Remotes after opening the lobby.");
                         ui.label("Nunchuks are optional. Plug or unplug them during play as the game requires.");
                         ui.small("Online Wii is experimental; physical controller testing is pending.");
@@ -1654,84 +1656,92 @@ impl LanPlay {
             .unwrap_or_default();
         let mut request = None;
         let editable = self.worker.is_none() && room.phase != "starting";
-        for (i, slot) in room
-            .slots
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| room.mask & (1 << i) != 0)
-        {
-            ui.group(|ui| {
-                let mine = slot.uuid == room.you;
-                let owner = if slot.uuid.is_empty() {
-                    "Available".into()
-                } else if mine {
-                    "This PC".into()
-                } else if slot.uuid == "@host" {
-                    "Host PC".into()
-                } else {
-                    format!("Friend {}", slot.uuid.chars().take(8).collect::<String>())
-                };
-                ui.strong(format!("Player {} · {owner}", i + 1));
-                if slot.uuid.is_empty() {
-                    if ui
-                        .add_enabled(editable, egui::Button::new("Claim slot"))
-                        .clicked()
-                    {
-                        request = Some(room.claim(i, "", true, false));
-                    }
-                } else if mine {
-                    let mut device = slot.device.clone();
-                    ui.add_enabled_ui(editable, |ui| {
-                        egui::ComboBox::from_id_salt(("room_device", i))
-                            .selected_text(if device.is_empty() {
-                                "Choose remote".into()
-                            } else {
-                                format!("Remote {}", device.chars().take(8).collect::<String>())
-                            })
-                            .show_ui(ui, |ui| {
-                                for sample in &samples {
-                                    let used = room.slots.iter().enumerate().any(|(j, s)| {
-                                        j != i && s.uuid == room.you && s.device == sample.device
-                                    });
-                                    ui.add_enabled_ui(!used && sample.age_ms < 250, |ui| {
-                                        ui.selectable_value(
-                                            &mut device,
-                                            sample.device.clone(),
-                                            format!(
-                                                "Remote {}{}",
-                                                sample.device.chars().take(8).collect::<String>(),
-                                                if sample.buttons & 8 != 0 {
-                                                    " · A pressed"
-                                                } else {
-                                                    ""
-                                                }
-                                            ),
-                                        );
-                                    });
-                                }
-                            });
-                        if ui.small_button("Release slot").clicked() {
-                            request = Some(room.claim(i, "", true, true));
-                        }
-                    });
-                    if device != slot.device {
-                        request = Some(room.claim(i, &device, true, false));
-                    }
-                    if samples.is_empty() {
-                        ui.small("Connect a Wii Remote to select it here.");
-                    }
+        crate::wii_cards::grid(ui, "wii_lobby_cards", |ui, i| {
+            let slot = &room.slots[i];
+            let active = room.mask & (1 << i) != 0;
+            let sample = samples
+                .iter()
+                .find(|s| slot.uuid == room.you && s.device == slot.device && s.age_ms < 250);
+            crate::wii_cards::remote(ui, active, sample.is_some_and(|s| s.nunchuk_connected));
+            if !active {
+                ui.label("Not playing");
+                return;
+            }
+            let mine = slot.uuid == room.you;
+            let owner = if slot.uuid.is_empty() {
+                "Available".into()
+            } else if mine {
+                "This PC".into()
+            } else if slot.uuid == "@host" {
+                "Host PC".into()
+            } else {
+                format!("Friend {}", slot.uuid.chars().take(8).collect::<String>())
+            };
+            ui.label(owner);
+            if slot.uuid.is_empty() {
+                if ui
+                    .add_enabled(editable, egui::Button::new("Claim slot"))
+                    .clicked()
+                {
+                    request = Some(room.claim(i, "", true, false));
                 }
-                if !slot.uuid.is_empty() {
-                    ui.label(if slot.ready {
+            } else if mine {
+                let mut device = slot.device.clone();
+                ui.add_enabled_ui(editable, |ui| {
+                    egui::ComboBox::from_id_salt(("room_device", i))
+                        .width(ui.available_width().min(230.0))
+                        .selected_text(if device.is_empty() {
+                            "Choose remote".into()
+                        } else {
+                            format!("Remote {}", device.chars().take(8).collect::<String>())
+                        })
+                        .show_ui(ui, |ui| {
+                            for sample in &samples {
+                                let used = room.slots.iter().enumerate().any(|(j, s)| {
+                                    j != i && s.uuid == room.you && s.device == sample.device
+                                });
+                                ui.add_enabled_ui(!used && sample.age_ms < 250, |ui| {
+                                    ui.selectable_value(
+                                        &mut device,
+                                        sample.device.clone(),
+                                        format!(
+                                            "Remote {}{}",
+                                            sample.device.chars().take(8).collect::<String>(),
+                                            if sample.buttons & 8 != 0 {
+                                                " · A pressed"
+                                            } else {
+                                                ""
+                                            }
+                                        ),
+                                    );
+                                });
+                            }
+                        });
+                    if ui.small_button("Release slot").clicked() {
+                        request = Some(room.claim(i, "", true, true));
+                    }
+                });
+                if device != slot.device {
+                    request = Some(room.claim(i, &device, true, false));
+                }
+                if samples.is_empty() {
+                    ui.small("Connect a Wii Remote to select it here.");
+                }
+            }
+            if !slot.uuid.is_empty() {
+                crate::wii_cards::status(
+                    ui,
+                    slot.ready,
+                    if slot.ready {
                         "Controller ready"
                     } else if slot.device.is_empty() {
                         "Select a controller"
                     } else {
                         "Waiting for controller input"
-                    });
-                }
-            });
-        }
+                    },
+                );
+            }
+        });
         if let Some(body) = request {
             self.work(ui.ctx(), move || endpoint.room(body).map(Event::Room));
             return;
@@ -1768,11 +1778,12 @@ impl LanPlay {
         let mut connect = false;
         egui::CollapsingHeader::new("Wii Remotes").default_open(true).show(ui,|ui|{
             ui.label("Connect and test up to four remotes before starting a game.");
-            ui.label("Press the red SYNC button inside each remote’s battery cover.");
+            ui.label("Press 1 + 2 to reconnect. For first pairing, press the red SYNC button inside the battery cover.");
             if self.error { ui.colored_label(egui::Color32::LIGHT_RED, &self.status); }
             if self.worker.is_some() || self.setup.is_some() { ui.spinner(); }
             ui.collapsing("Connection help", |ui| {
-                ui.label("Close other Wii emulators before connecting. Press each remote’s red SYNC button.");
+                ui.label("Close other Wii emulators before connecting. All four lights mean connected and unassigned; one light marks the assigned player.");
+                ui.label("If a previously paired remote will not reconnect with 1 + 2, remove only that Nintendo remote in Windows Bluetooth settings, then use red SYNC to pair again.");
                 ui.label("DolphinBar: select Mode 4 and press SYNC on the bar and remote. Otherwise use Windows Bluetooth with a powered sensor bar.");
                 ui.label("Each display used for pointing needs a sensor bar. Different PCs can use different adapters.");
                 ui.small("Online Wii is experimental. Physical Remote Plus and DolphinBar testing is pending.");

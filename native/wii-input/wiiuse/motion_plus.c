@@ -44,10 +44,13 @@ static void calculate_gyro_rates(struct motion_plus_t *mp);
 
 void wiiuse_probe_motion_plus(struct wiimote_t *wm)
 {
-    byte buf[MAX_PAYLOAD];
+    byte buf[MAX_PAYLOAD] = {0};
     unsigned id;
 
-    wiiuse_read_data_sync(wm, 0, WM_EXP_MOTION_PLUS_IDENT, 6, buf);
+    if (!wiiuse_read_data_sync(wm, 0, WM_EXP_MOTION_PLUS_IDENT, 6, buf)) {
+        WIIMOTE_DISABLE_STATE(wm, WIIMOTE_STATE_MPLUS_PRESENT);
+        return;
+    }
 
     /* check error code */
     if ((buf[5] & 0x0f) == 0)

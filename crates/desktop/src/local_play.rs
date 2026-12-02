@@ -555,48 +555,50 @@ impl LocalPlay {
             );
             return;
         }
-        for i in 0..4 {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(format!("Player {}", i + 1));
-                let before = wii.ports[i];
-                let mut keyboard_selected = false;
-                egui::ComboBox::from_id_salt(("local_wii", i))
-                    .width(230.0)
-                    .selected_text(if before == WiiDevice::Disconnected {
-                        "Not playing"
-                    } else if before == WiiDevice::RealRemote {
-                        "Wii Remote / Remote Plus"
-                    } else if i == 0 && wii.keyboard_enabled {
-                        "Keyboard · see Controls for bindings"
-                    } else {
-                        "Emulated controller (see Controls)"
-                    })
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(
-                            &mut wii.ports[i],
-                            WiiDevice::Disconnected,
-                            "Not playing",
-                        );
-                        ui.selectable_value(
-                            &mut wii.ports[i],
-                            WiiDevice::RealRemote,
-                            "Wii Remote / Remote Plus",
-                        );
-                        if i == 0 {
-                            keyboard_selected = ui
-                                .selectable_value(
-                                    &mut wii.ports[i],
-                                    WiiDevice::Upright,
-                                    "Keyboard (Player 1)",
-                                )
-                                .clicked();
-                        }
-                    });
-                if before != wii.ports[i] || keyboard_selected {
-                    Self::update_wii_port(wii, i);
-                }
+        crate::wii_cards::grid(ui, "local_wii_cards", |ui, i| {
+            crate::wii_cards::remote(ui, wii.ports[i] != WiiDevice::Disconnected, false);
+            ui.label("This PC");
+            let before = wii.ports[i];
+            let mut keyboard_selected = false;
+            egui::ComboBox::from_id_salt(("local_wii", i))
+                .width(ui.available_width().min(230.0))
+                .selected_text(if before == WiiDevice::Disconnected {
+                    "Not playing"
+                } else if before == WiiDevice::RealRemote {
+                    "Wii Remote / Remote Plus"
+                } else if i == 0 && wii.keyboard_enabled {
+                    "Keyboard · see Controls for bindings"
+                } else {
+                    "Emulated controller (see Controls)"
+                })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut wii.ports[i], WiiDevice::Disconnected, "Not playing");
+                    ui.selectable_value(
+                        &mut wii.ports[i],
+                        WiiDevice::RealRemote,
+                        "Wii Remote / Remote Plus",
+                    );
+                    if i == 0 {
+                        keyboard_selected = ui
+                            .selectable_value(
+                                &mut wii.ports[i],
+                                WiiDevice::Upright,
+                                "Keyboard (Player 1)",
+                            )
+                            .clicked();
+                    }
+                });
+            if before != wii.ports[i] || keyboard_selected {
+                Self::update_wii_port(wii, i);
+            }
+            ui.small(if wii.ports[i] == WiiDevice::RealRemote {
+                "Configured · confirm player lights in game"
+            } else if wii.ports[i] == WiiDevice::Disconnected {
+                "Not playing"
+            } else {
+                "Emulated controls"
             });
-        }
+        });
         ui.label("Launch the game, then press SYNC on Player 1's remote, followed by the others in order. Check each remote's player lights in-game.");
         ui.small("Dolphin assigns physical remotes. To reorder, use the game's HOME menu → Wii Remote Settings → Reconnect.");
         ui.small("Attach or remove a Nunchuk when needed. Pointing needs a powered sensor bar; set a DolphinBar to Mode 4.");

@@ -228,14 +228,15 @@ impl RemoteTools {
                     }
                 });
                 ui.small("Quick setup replaces all four slots. Select the player count in the game.");
-                for (index, port) in draft.ports.iter_mut().enumerate() {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.strong(format!("Player {}", index + 1));
-                        egui::ComboBox::from_id_salt(("remote_setup_slot", index)).width(260.0).selected_text(port.label()).show_ui(ui, |ui| {
+                crate::wii_cards::grid(ui, "remote_setup_cards", |ui, index| {
+                        let port = &mut draft.ports[index];
+                        crate::wii_cards::remote(ui, *port != WiiDevice::Disconnected, false);
+                        ui.label("This PC");
+                        egui::ComboBox::from_id_salt(("remote_setup_slot", index)).width(ui.available_width().min(260.0)).selected_text(port.label()).show_ui(ui, |ui| {
                             for device in WiiDevice::ALL { ui.selectable_value(port, device, device.label()); }
                         });
-                    });
-                }
+                        ui.small(if *port == WiiDevice::RealRemote { "Configured · confirm player lights in game" } else if *port == WiiDevice::Disconnected { "Not playing" } else { "Emulated controls" });
+                });
                 if !draft.ports[0].supports_motion() { draft.keyboard_motion = false; }
                 if draft.ports[0] == WiiDevice::Disconnected {
                     ui.colored_label(Color32::LIGHT_YELLOW, "Assign a controller to Player 1 to use game menus.");

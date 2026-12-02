@@ -132,6 +132,7 @@ int wiiuse_wait_report(struct wiimote_t *wm, int report, byte *buffer, int buffe
 
     for (;;)
     {
+        if (!WIIMOTE_IS_CONNECTED(wm)) return -1;
         if (wiiuse_os_read(wm, buffer, bufferLength) > 0)
         {
             if (buffer[0] == report)
@@ -173,15 +174,11 @@ int wiiuse_wait_report(struct wiimote_t *wm, int report, byte *buffer, int buffe
 *    amount of data from the Wiimote.
 *
 */
-void wiiuse_read_data_sync(struct wiimote_t *wm, byte memory, unsigned addr, unsigned short size, byte *data)
+int wiiuse_read_data_sync(struct wiimote_t *wm, byte memory, unsigned addr, unsigned short size, byte *data)
 {
     byte pkt[6];
-    byte buf[MAX_PAYLOAD];
-    unsigned n_full_reports;
-    unsigned last_report;
-    byte *output;
-    unsigned int i;
-    int done = 0;
+    byte buf[MAX_PAYLOAD] = {0};
+    unsigned attempt;
 
     /*
      * address in big endian first, the leading byte will
@@ -195,41 +192,25 @@ void wiiuse_read_data_sync(struct wiimote_t *wm, byte memory, unsigned addr, uns
     /* length in big endian */
     to_big_endian_uint16_t(pkt + 4, size);
 
-    done = 0;
-    while (!done)
+    const unsigned long started = wiiuse_os_ticks();
+    for (attempt = 0; attempt < 3 && WIIMOTE_IS_CONNECTED(wm); ++attempt)
     {
-        /* send */
-        wiiuse_send(wm, WM_CMD_READ_DATA, pkt, sizeof(pkt));
-
-        /* calculate how many 16B packets we have to get back */
-        n_full_reports = size / 16;
-        last_report    = size % 16;
-        output         = data;
-
-        for (i = 0; i < n_full_reports; ++i)
+        unsigned offset = 0;
+        if (!wiiuse_send(wm, WM_CMD_READ_DATA, pkt, sizeof(pkt))) continue;
+        while (offset < size)
         {
-            int rc = wiiuse_wait_report(wm, WM_RPT_READ, buf, MAX_PAYLOAD, WIIUSE_READ_TIMEOUT);
-
-            if (rc < 0)
-                /* oops, time out, abort and retry */
-                break;
-
-            memmove(output, buf + 6, 16);
-            output += 16;
+            const unsigned count = size - offset > 16 ? 16 : size - offset;
+            unsigned long elapsed = wiiuse_os_ticks() - started;
+            if (elapsed >= WIIUSE_READ_TIMEOUT) return 0;
+            int rc = wiiuse_wait_report(wm, WM_RPT_READ, buf, MAX_PAYLOAD, WIIUSE_READ_TIMEOUT - elapsed);
+            if (rc != 1 || (buf[3] & 15) != 0 || (unsigned)(buf[3] >> 4) + 1 < count ||
+                (((unsigned)buf[4] << 8) | buf[5]) != ((addr + offset) & 0xffff)) break;
+            memmove(data + offset, buf + 6, count);
+            offset += count;
         }
-
-        /* read the last incomplete packet */
-        if (last_report)
-        {
-            int rc = wiiuse_wait_report(wm, WM_RPT_READ, buf, MAX_PAYLOAD, WIIUSE_READ_TIMEOUT);
-
-            if (rc)
-                done = 1;
-
-            memmove(output, buf + 6, last_report);
-        } else
-            done = 1;
+        if (offset == size) return 1;
     }
+    return 0;
 }
 
 /* Unpack a calibration LSB byte: bits 4-5 are X's, 2-3 Y's, 0-1 Z's; only Y/Z's upper bit is used. */
@@ -326,7 +307,7 @@ static void set_accel_calibration(struct accel_t *accel, byte *buf)
 void wiiuse_handshake(struct wiimote_t *wm, byte *data, uint16_t len)
 {
     /* send request to wiimote for accelerometer calibration */
-    byte buf[MAX_PAYLOAD];
+    byte buf[MAX_PAYLOAD] = {0};
     int i;
 
     /* step 0 - Reset wiimote */
@@ -334,6 +315,7 @@ void wiiuse_handshake(struct wiimote_t *wm, byte *data, uint16_t len)
         // wiiuse_set_leds(wm, WIIMOTE_LED_NONE);
 
         WIIMOTE_ENABLE_STATE(wm, WIIMOTE_STATE_HANDSHAKE);
+        WIIMOTE_DISABLE_STATE(wm, WIIMOTE_STATE_HANDSHAKE_COMPLETE);
         WIIMOTE_ENABLE_STATE(wm, WIIMOTE_STATE_CONNECTED);
         WIIMOTE_DISABLE_STATE(wm, WIIMOTE_STATE_ACC);
         WIIMOTE_DISABLE_STATE(wm, WIIMOTE_STATE_IR);
@@ -365,7 +347,11 @@ void wiiuse_handshake(struct wiimote_t *wm, byte *data, uint16_t len)
     {
         struct accel_t *accel = &wm->accel_calib;
 
-        wiiuse_read_data_sync(wm, 1, WM_MEM_OFFSET_CALIBRATION, 8, buf);
+        if (!wiiuse_read_data_sync(wm, 1, WM_MEM_OFFSET_CALIBRATION, 8, buf)) {
+            WIIUSE_WARNING("Remote calibration failed; reconnecting instead of using invalid data.");
+            wiiuse_disconnect(wm);
+            return;
+        }
 
         /* received read data */
         set_accel_calibration(accel, buf);
@@ -390,7 +376,9 @@ void wiiuse_handshake(struct wiimote_t *wm, byte *data, uint16_t len)
          * try to ask for status 3 times, sometimes the first one gives bad data
          * and doesn't show expansions
          */
-        for (i = 0; i < 3; ++i)
+        const unsigned long status_started = wiiuse_os_ticks();
+        int status_ok = 0;
+        for (i = 0; i < 3 && WIIMOTE_IS_CONNECTED(wm); ++i)
         {
             int rc = 0;
 
@@ -398,10 +386,20 @@ void wiiuse_handshake(struct wiimote_t *wm, byte *data, uint16_t len)
             wm->event = WIIUSE_CONNECT;
 
             wiiuse_status(wm);
-            rc = wiiuse_wait_report(wm, WM_RPT_CTRL_STATUS, buf, MAX_PAYLOAD, WIIUSE_READ_TIMEOUT);
+            unsigned long elapsed = wiiuse_os_ticks() - status_started;
+            if (elapsed >= WIIUSE_READ_TIMEOUT) break;
+            rc = wiiuse_wait_report(wm, WM_RPT_CTRL_STATUS, buf, MAX_PAYLOAD, WIIUSE_READ_TIMEOUT - elapsed);
 
-            if (rc && buf[3] != 0)
+            if (rc == 1) {
+                status_ok = 1;
                 break;
+            }
+        }
+        if (!status_ok) {
+            WIIUSE_WARNING("Remote status timed out during handshake.");
+            WIIMOTE_DISABLE_STATE(wm, WIIMOTE_STATE_HANDSHAKE_COMPLETE);
+            wiiuse_disconnect(wm);
+            return;
         }
         propagate_event(wm, WM_RPT_CTRL_STATUS, buf + 1);
     }

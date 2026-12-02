@@ -13,6 +13,7 @@
 *.msi
 *.pdb
 *.exe
+!/resources/wii-input/wii-input.exe
 *.dll
 *.pem
 *.key

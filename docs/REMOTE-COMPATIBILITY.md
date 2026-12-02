@@ -37,6 +37,10 @@ continue to receive the format they understand. Older clients may reject extra
 metadata: do not add fields to their responses without negotiation. A breaking
 input or ownership change needs a new protocol, not just a new app release number.
 
+The v0.1.5 launcher embeds its revised Wii acquisition helper separately from the
+pinned streaming package. Its existing JSON input/output and Wii v2 network
+contract are unchanged. Local hash verification and Defender scanning still apply.
+
 Automated tests cover baseline and additive responses, unchanged claim requests,
 Player 2 routing, unknown protocol/features, and malformed or duplicate slots.
 These tests are not a substitute for physical controller and two-PC gameplay tests.

@@ -157,12 +157,14 @@ int wiiuse_os_find(struct wiimote_t **wm, int max_wiimotes, int timeout)
             /* try to set the output report to see if the device is actually connected */
             if (!wiiuse_set_report_type(wm[found]))
             {
-                WIIMOTE_DISABLE_STATE(wm[found], WIIMOTE_STATE_CONNECTED);
+                WIIUSE_WARNING("Initial HID write failed: Windows error %lu", GetLastError());
+                wiiuse_disconnect(wm[found]);
                 continue;
             }
 
             /* do the handshake */
             wiiuse_handshake(wm[found], NULL, 0);
+            if (!WIIMOTE_IS_SET(wm[found], WIIMOTE_STATE_HANDSHAKE_COMPLETE)) continue;
 
             WIIUSE_INFO("Connected to wiimote [id %i].", wm[found]->unid);
 

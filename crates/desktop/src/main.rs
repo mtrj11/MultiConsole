@@ -14,6 +14,7 @@ mod native_controls;
 mod remote_tools;
 mod thumbnails;
 mod updates;
+mod wii_cards;
 
 fn main() -> eframe::Result<()> {
     if std::env::args().any(|arg| arg == "--gamepad-input-monitor") {

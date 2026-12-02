@@ -16,6 +16,7 @@ mod stream_profile;
 pub mod tailscale;
 mod thumbnail_scan_cache;
 pub mod updates;
+mod wii_helper;
 pub mod wii_input;
 pub mod wii_stream;
 

@@ -580,7 +580,7 @@ pub(crate) fn plain_ancestors(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn locked_read(path: &Path) -> Result<File> {
+pub(crate) fn locked_read(path: &Path) -> Result<File> {
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(windows)]
