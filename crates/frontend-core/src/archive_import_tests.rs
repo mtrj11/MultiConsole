@@ -75,6 +75,30 @@ fn detects_real_headers_including_byte_orders_and_rejects_guesses() {
 }
 
 #[test]
+fn game_boy_zip_scans_and_sorts_by_header_instead_of_extension() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&temp.path().join("library")).unwrap();
+    let mut bytes = vec![0u8; 32768];
+    bytes[0x104..0x108].copy_from_slice(&[0xce, 0xed, 0x66, 0x66]);
+    bytes[0x143] = 0x80;
+    bytes[0x14d] = bytes[0x134..0x14d]
+        .iter()
+        .fold(0u8, |sum, b| sum.wrapping_sub(*b).wrapping_sub(1));
+    let archive = temp.path().join("Handheld.zip");
+    zip_fixture(&archive, &[("Color game.gb", &bytes)]);
+    let mut scanner = FakeScanner::default();
+    let prepared = prepare(&archive, &store, &mut scanner).unwrap();
+    assert_eq!(scanner.calls.len(), 2);
+    prepared.commit(&mut store).unwrap();
+    assert_eq!(store.library.games.len(), 1);
+    let game = &store.library.games[0];
+    assert_eq!(game.system, "gbc");
+    assert_eq!(game.profile_id, "gbc-mgba");
+    assert_eq!(game.path.extension().unwrap(), "gbc");
+    assert_eq!(fs::read(&game.path).unwrap(), bytes);
+}
+
+#[test]
 fn scans_before_parsing_and_blocks_failed_post_scan() {
     let temp = tempfile::tempdir().unwrap();
     let mut store = Store::open(&temp.path().join("library")).unwrap();

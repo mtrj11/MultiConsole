@@ -139,6 +139,7 @@ pub struct App {
     lan_play: crate::lan_play::LanPlay,
     multiplayer_mode: crate::local_play::Mode,
     local_play: crate::local_play::LocalPlay,
+    native_controls: crate::native_controls::Manager,
     return_to_multiplayer: bool,
     updates: crate::updates::Updates,
     log: Option<(String, String)>,
@@ -257,6 +258,7 @@ impl App {
             lan_play: crate::lan_play::LanPlay::default(),
             multiplayer_mode: crate::local_play::Mode::Local,
             local_play: crate::local_play::LocalPlay::default(),
+            native_controls: crate::native_controls::Manager::default(),
             return_to_multiplayer: false,
             updates: crate::updates::Updates::default(),
         }
@@ -430,6 +432,14 @@ impl App {
     }
 
     fn launch_mode(&mut self, game: Game, lan: bool) {
+        self.native_controls.poll();
+        if self.native_controls.is_running() {
+            self.notice = Some((
+                "Close the emulator setup window before starting a game.".into(),
+                true,
+            ));
+            return;
+        }
         if self.session.is_some() {
             return;
         }
@@ -1119,6 +1129,7 @@ impl App {
         if let Some(store) = &self.store {
             let clean = !self.artwork.busy()
                 && self.session.is_none()
+                && !self.native_controls.is_running()
                 && !self.lan_play.busy()
                 && !self.lan_play.has_unsaved_edits()
                 && self.importing.is_none()
@@ -1285,27 +1296,59 @@ impl App {
             "Choose a console, then set up each player's controls.",
         );
         ui.horizontal_wrapped(|ui| {
-            for (id, name) in [
-                ("n64", "Nintendo 64"),
-                ("gamecube", "GameCube"),
-                ("wii", "Wii"),
-            ] {
-                if ui
-                    .add_enabled(
-                        !self.controls_editor.editing(),
-                        egui::Button::new(name).selected(self.controls_console == id),
-                    )
-                    .clicked()
-                {
-                    self.controls_console = id.into();
-                    self.controls_editor.reset();
-                }
+            ui.label("Console");
+            let previous = self.controls_console.clone();
+            ui.add_enabled_ui(!self.controls_editor.editing(), |ui| {
+                egui::ComboBox::from_id_salt("controls_console")
+                    .width(240.0)
+                    .height(440.0)
+                    .selected_text(frontend_core::system_name(&self.controls_console))
+                    .show_ui(ui, |ui| {
+                        for (id, name) in [
+                            ("gb", "Game Boy"),
+                            ("gbc", "Game Boy Color"),
+                            ("gba", "Game Boy Advance"),
+                            ("n64", "Nintendo 64"),
+                            ("gamecube", "GameCube"),
+                            ("wii", "Wii"),
+                            ("ps1", "PlayStation"),
+                            ("psp", "PSP"),
+                            ("vita", "PS Vita"),
+                            ("ps2", "PlayStation 2"),
+                            ("ps3", "PlayStation 3"),
+                            ("ps4", "PlayStation 4"),
+                            ("ps5", "PlayStation 5"),
+                            ("xbox", "Xbox"),
+                            ("xbox360", "Xbox 360"),
+                            ("xboxone", "Xbox One"),
+                            ("xboxseries", "Xbox Series X / S"),
+                        ] {
+                            ui.selectable_value(&mut self.controls_console, id.into(), name);
+                        }
+                    });
+            });
+            if self.controls_console != previous {
+                self.controls_editor.reset();
             }
         });
         if self.controls_editor.editing() {
             ui.small("Save or cancel before switching consoles.");
         }
         ui.separator();
+        if crate::native_controls::has_setup(&self.controls_console) {
+            self.controls_editor.stop_test();
+            self.local_play.stop_test();
+            if let Some(store) = &self.store {
+                crate::native_controls::show(
+                    ui,
+                    &self.controls_console,
+                    &store.settings.profiles,
+                    self.session.is_some(),
+                    &mut self.native_controls,
+                );
+            }
+            return;
+        }
         if let Some(console) = self.console_controls.console_mut(&self.controls_console) {
             if let Some(saved) = self
                 .store
@@ -1326,7 +1369,11 @@ impl App {
                         "Using emulator defaults. Enable saved profiles to customize controls.",
                     );
                 }
-                if saved.enabled != console.enabled || saved.players != console.players {
+                if saved.enabled != console.enabled
+                    || saved.players != console.players
+                    || saved.ps1_dualshock != console.ps1_dualshock
+                    || saved.ps1_multitap != console.ps1_multitap
+                {
                     ui.colored_label(
                         egui::Color32::LIGHT_YELLOW,
                         "Player setup has unsaved changes.",
@@ -1491,7 +1538,7 @@ impl App {
             &mut self.console_controls,
             &mut self.wii_controls,
             &mut self.thumbnails,
-            self.session.is_some(),
+            self.session.is_some() || self.native_controls.is_running(),
         );
         match action {
             Some(crate::local_play::Action::Controls(system)) => {
@@ -1575,7 +1622,7 @@ impl App {
                     ui.label("Drop ZIP, 7z or RAR archives here, or choose files below.");
                     ui.label("Archives and extracted files are scanned with Microsoft Defender before import.");
                     ui.collapsing("Supported formats", |ui| {
-                        ui.label("N64 cartridges; GameCube/Wii ISO, GCM, NKit, RVZ and WBFS; Wii U WUA.");
+                        ui.label("Game Boy, Game Boy Color, Game Boy Advance and N64 cartridges; GameCube/Wii ISO, GCM, NKit, RVZ and WBFS; Wii U WUA.");
                         ui.label("Games are copied into console folders. Original archives are kept; duplicates are skipped.");
                         ui.label("Split WBFS and multi-game files need manual setup.");
                     });
@@ -1796,6 +1843,10 @@ impl eframe::App for App {
         self.lan_play.shutdown();
     }
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.native_controls.poll();
+        if self.native_controls.is_running() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
         let pixels_per_point = ctx.pixels_per_point();
         self.display_height = ctx.input(|input| {
             let viewport = input.viewport();
@@ -1994,7 +2045,7 @@ impl eframe::App for App {
                                     self.lan_play.show(
                                         ui,
                                         store,
-                                        self.session.is_some(),
+                                        self.session.is_some() || self.native_controls.is_running(),
                                         &mut self.thumbnails,
                                     )
                                 })

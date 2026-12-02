@@ -49,6 +49,9 @@ impl Default for LobbyOptions {
 
 /// Run on a worker: N64 identification reads the cartridge once, normalizing byte order.
 pub fn player_limit(game: &Game) -> Result<Option<PlayerLimit>> {
+    if matches!(game.system.as_str(), "gb" | "gbc" | "gba" | "psp") {
+        return Ok(Some(PlayerLimit { players: 1, matched_id: game.system.clone(), source: "Emulator capability", note: Some("One controller per game. Link-cable and handheld wireless play are separate from split-screen and are not supported here.") }));
+    }
     static CATALOG: OnceLock<Catalog> = OnceLock::new();
     let catalog = CATALOG.get_or_init(|| {
         serde_json::from_str(include_str!("../../../resources/player-metadata.json"))

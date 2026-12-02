@@ -42,12 +42,50 @@ pub struct Console {
     pub enabled: bool,
     pub profiles: Vec<Profile>,
     pub players: [Player; 4],
+    #[serde(default)]
+    pub ps1_dualshock: bool,
+    #[serde(default)]
+    pub ps1_multitap: bool,
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Controls {
     pub n64: Console,
     pub gamecube: Console,
+    pub gb: Console,
+    pub gbc: Console,
+    pub gba: Console,
+    pub ps1: Console,
+    pub psp: Console,
+}
+
+pub const MAPPED_SYSTEMS: &[&str] = &["n64", "gamecube", "gb", "gbc", "gba", "ps1", "psp"];
+
+/// Local mapping and online streaming are separate capabilities.
+pub fn supported(profile: &crate::CoreProfile) -> bool {
+    let crate::Backend::Libretro { core_path } = &profile.backend else {
+        return false;
+    };
+    let core = match profile.system.as_str() {
+        "n64" => "mupen64plus_next",
+        "gamecube" => "dolphin",
+        "gb" | "gbc" | "gba" => "mgba",
+        "ps1" => "mednafen_psx_hw",
+        "psp" => "ppsspp",
+        _ => return false,
+    };
+    core_path.file_stem().is_some_and(|name| {
+        name.to_string_lossy()
+            .eq_ignore_ascii_case(&format!("{core}_libretro"))
+    })
+}
+
+pub fn max_players(system: &str) -> usize {
+    match system {
+        "gb" | "gbc" | "gba" | "psp" => 1,
+        "n64" | "gamecube" | "ps1" => 4,
+        _ => 0,
+    }
 }
 
 /// Persist a console edit atomically before replacing the active settings.
@@ -60,7 +98,7 @@ pub fn save_console(
     profiles_only: bool,
 ) -> Result<()> {
     if candidate.enabled && !profiles_only {
-        candidate.validate_players()?;
+        candidate.validate_for_system(system)?;
     } else {
         candidate.validate()?;
     }
@@ -81,6 +119,69 @@ pub fn save_console(
 }
 
 pub fn actions(system: &str) -> [&'static str; 24] {
+    if matches!(system, "gb" | "gbc" | "gba") {
+        return [
+            "A",
+            "B",
+            "",
+            "",
+            "Select",
+            "Start",
+            "D-pad up",
+            "D-pad down",
+            "D-pad left",
+            "D-pad right",
+            if system == "gba" { "L" } else { "" },
+            if system == "gba" { "R" } else { "" },
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+        ];
+    }
+    if matches!(system, "ps1" | "psp") {
+        let mut result = [
+            "Circle",
+            "Cross",
+            "Triangle",
+            "Square",
+            "Select",
+            "Start",
+            "D-pad up",
+            "D-pad down",
+            "D-pad left",
+            "D-pad right",
+            "L1",
+            "R1",
+            "L2",
+            "R2",
+            "L3",
+            "R3",
+            "Left stick left",
+            "Left stick right",
+            "Left stick up",
+            "Left stick down",
+            "Right stick left",
+            "Right stick right",
+            "Right stick up",
+            "Right stick down",
+        ];
+        if system == "psp" {
+            result[10] = "L";
+            result[11] = "R";
+            result[12..16].fill("");
+            result[20..24].fill("");
+        }
+        return result;
+    }
     if system == "n64" {
         [
             "B",
@@ -108,7 +209,7 @@ pub fn actions(system: &str) -> [&'static str; 24] {
             "C up",
             "C down",
         ]
-    } else {
+    } else if system == "gamecube" {
         [
             "A",
             "B",
@@ -135,6 +236,8 @@ pub fn actions(system: &str) -> [&'static str; 24] {
             "C-stick up",
             "C-stick down",
         ]
+    } else {
+        [""; 24]
     }
 }
 
@@ -243,11 +346,18 @@ impl Profile {
             pad[1] = 1;
             pad[12] = 25;
         }
+        if matches!(system, "gb" | "gbc" | "gba" | "ps1" | "psp") {
+            // RetroPad A/B/X/Y are east/south/north/west respectively.
+            // N64/GameCube retain their established semantic layout above.
+            pad[..4].copy_from_slice(&[2, 1, 4, 3]);
+        }
         for (i, label) in actions(system).iter().enumerate() {
             if label.is_empty() {
                 pad[i] = 0;
                 if i < 16 {
                     keyboard.keys[i] = "nul".into();
+                } else {
+                    keyboard.stick_keys[i - 16] = "nul".into();
                 }
             }
         }
@@ -292,6 +402,11 @@ impl Controls {
         match system {
             "n64" => Some(&self.n64),
             "gamecube" => Some(&self.gamecube),
+            "gb" => Some(&self.gb),
+            "gbc" => Some(&self.gbc),
+            "gba" => Some(&self.gba),
+            "ps1" => Some(&self.ps1),
+            "psp" => Some(&self.psp),
             _ => None,
         }
     }
@@ -299,15 +414,56 @@ impl Controls {
         match system {
             "n64" => Some(&mut self.n64),
             "gamecube" => Some(&mut self.gamecube),
+            "gb" => Some(&mut self.gb),
+            "gbc" => Some(&mut self.gbc),
+            "gba" => Some(&mut self.gba),
+            "ps1" => Some(&mut self.ps1),
+            "psp" => Some(&mut self.psp),
             _ => None,
         }
     }
     pub fn validate(&self) -> Result<()> {
-        self.n64.validate()?;
-        self.gamecube.validate()
+        for system in MAPPED_SYSTEMS {
+            self.console(system).unwrap().validate()?;
+        }
+        Ok(())
     }
 }
 impl Console {
+    pub fn validate_for_system(&self, system: &str) -> Result<()> {
+        self.validate_players()?;
+        let limit = if system == "ps1" && !self.ps1_multitap {
+            2
+        } else {
+            max_players(system)
+        };
+        if limit == 0 || self.players[limit..].iter().any(|p| p.profile.is_some()) {
+            return Err(if system == "ps1" {
+                "Enable Multitap for Players 3–4, and check that the game supports it.".into()
+            } else {
+                format!(
+                    "{} supports {limit} local player(s) with this emulator.",
+                    crate::system_name(system)
+                )
+            });
+        }
+        Ok(())
+    }
+
+    pub fn libretro_device(&self, system: &str, player: usize) -> u32 {
+        if self.profile(player).is_none() {
+            return 0;
+        }
+        if system == "ps1" {
+            if self.ps1_dualshock {
+                517
+            } else {
+                257
+            }
+        } else {
+            1
+        }
+    }
     pub fn initialize(&mut self, system: &str, keyboard: &KeyboardControls) {
         if self.profiles.is_empty() {
             self.profiles = [Device::Keyboard, Device::Xbox, Device::PlayStation]
@@ -380,7 +536,7 @@ impl Console {
         if !self.enabled {
             return Ok(());
         }
-        self.validate_players()?;
+        self.validate_for_system(system)?;
         for (key, value) in [
             ("input_joypad_driver", "sdl2"),
             ("input_autodetect_enable", "false"),
@@ -501,6 +657,85 @@ fn physical_binding(value: u8, driver: &str) -> Option<(&'static str, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn handhelds_clear_unused_inputs_and_enforce_one_player() {
+        for system in ["gb", "gbc", "gba", "psp"] {
+            let mut c = Console::default();
+            c.initialize(system, &KeyboardControls::default());
+            c.enabled = true;
+            assert!(c.validate_for_system(system).is_ok());
+            for (i, action) in actions(system).iter().enumerate() {
+                if action.is_empty() {
+                    assert_eq!(c.profiles[1].pad[i], 0);
+                    let key = if i < 16 {
+                        &c.profiles[0].keyboard.keys[i]
+                    } else {
+                        &c.profiles[0].keyboard.stick_keys[i - 16]
+                    };
+                    assert_eq!(key, "nul");
+                }
+            }
+            c.players[1].profile = Some("xbox".into());
+            assert!(c.apply_local(&mut String::new(), system).is_err());
+        }
+    }
+
+    #[test]
+    fn playstation_faces_and_trigger_sides_match_physical_positions() {
+        for system in ["ps1", "psp"] {
+            for device in ["xbox", "playstation"] {
+                let mut c = Console::default();
+                c.initialize(system, &KeyboardControls::default());
+                c.enabled = true;
+                c.players[0].profile = Some(device.into());
+                let mut config = String::new();
+                c.apply_local(&mut config, system).unwrap();
+                for (key, value) in [
+                    ("a_btn", "1"),
+                    ("b_btn", "0"),
+                    ("x_btn", "3"),
+                    ("y_btn", "2"),
+                ] {
+                    assert_eq!(
+                        crate::graphics::option_value(&config, &format!("input_player1_{key}")),
+                        Some(value)
+                    );
+                }
+                if system == "ps1" {
+                    assert_eq!(
+                        crate::graphics::option_value(&config, "input_player1_l2_axis"),
+                        Some("+4")
+                    );
+                    assert_eq!(
+                        crate::graphics::option_value(&config, "input_player1_r2_axis"),
+                        Some("+5")
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn new_console_defaults_preserve_old_named_profiles() {
+        let mut old = Controls::default();
+        old.n64.initialize("n64", &KeyboardControls::default());
+        old.n64.profiles[0].name = "Miles".into();
+        old.n64.profiles[0].keyboard.keys[1] = "v".into();
+        let mut value = serde_json::to_value(&old).unwrap();
+        for name in ["gb", "gbc", "gba", "ps1", "psp"] {
+            value.as_object_mut().unwrap().remove(name);
+        }
+        value["n64"].as_object_mut().unwrap().remove("ps1_multitap");
+        value["n64"]
+            .as_object_mut()
+            .unwrap()
+            .remove("ps1_dualshock");
+        let loaded: Controls = serde_json::from_value(value).unwrap();
+        assert_eq!(loaded.n64, old.n64);
+        assert!(!loaded.ps1.enabled);
+        assert!(loaded.gb.profiles.is_empty());
+        assert_eq!(actions("unknown"), [""; 24]);
+    }
     #[test]
     fn four_players_use_independent_bindings_and_device_indices() {
         let mut c = Console::default();

@@ -1,5 +1,5 @@
 # Portable Windows x64 cores. Uses the same catalog as the Rust frontend.
-param([string[]]$Systems = @('n64', 'gbc', 'gba', 'gamecube', 'wii', 'wiiu'))
+param([string[]]$Systems = @('n64', 'gb', 'gbc', 'gba', 'gamecube', 'wii', 'wiiu'))
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $catalog = Get-Content -Raw -LiteralPath (Join-Path $projectRoot 'resources/core-presets.json') | ConvertFrom-Json
@@ -14,9 +14,18 @@ $localRoot = Join-Path $projectRoot 'local'
 $cores = Join-Path $localRoot 'cores'
 $downloads = Join-Path $localRoot 'downloads'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
+$platform = Get-ChildItem "$env:ProgramData\Microsoft\Windows Defender\Platform" -Directory -ErrorAction SilentlyContinue |
+    Where-Object Name -Match '^\d' | Sort-Object { [version]($_.Name.Split('-')[0]) } -Descending | Select-Object -First 1
+$scanner = if ($platform) { Join-Path $platform.FullName 'MpCmdRun.exe' } else { Join-Path $env:ProgramFiles 'Windows Defender/MpCmdRun.exe' }
+function Assert-Clean([string]$path) {
+    if (!(Test-Path -LiteralPath $scanner)) { throw 'Windows Defender is required to install emulator files.' }
+    & $scanner -Scan -ScanType 3 -File ([IO.Path]::GetFullPath($path)) -DisableRemediation | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "Defender scan did not pass: $path" }
+}
 function Get-AtomicDownload([string]$url, [string]$archive) {
     $partial = "$archive.partial"
     Invoke-WebRequest -Uri $url -OutFile $partial
+    Assert-Clean $partial
     Move-Item -LiteralPath $partial -Destination $archive -Force
 }
 foreach ($preset in ($selected | Where-Object { $_.core } | Sort-Object core -Unique)) {
@@ -33,6 +42,7 @@ foreach ($preset in ($selected | Where-Object { $_.core } | Sort-Object core -Un
             if ($entries.Count -ne 1) { throw "Expected one $filename in archive." }
             $staging = Join-Path $cores "$filename.partial"
             [IO.Compression.ZipFileExtensions]::ExtractToFile($entries[0], $staging, $true)
+            Assert-Clean $staging
             Move-Item -LiteralPath $staging -Destination $destination
         } finally { $zip.Dispose() }
     }
@@ -46,6 +56,7 @@ foreach ($preset in ($selected | Where-Object { $_.core } | Sort-Object core -Un
     Write-Host "$($preset.name): library installed (game compatibility and firmware not checked)."
 }
 function Expand-MissingFiles([string]$archive, [string]$destination, [string]$prefix) {
+    Assert-Clean $archive
     $root = [IO.Path]::GetFullPath($destination).TrimEnd('\') + '\'
     $zip = [IO.Compression.ZipFile]::OpenRead($archive)
     try {
@@ -63,6 +74,7 @@ function Expand-MissingFiles([string]$archive, [string]$destination, [string]$pr
             }
         }
     } finally { $zip.Dispose() }
+    Assert-Clean $destination
 }
 if (@($selected | Where-Object { $_.core -eq 'dolphin' }).Count -gt 0) {
     $firmware = Join-Path $localRoot 'frontend/firmware'
@@ -87,8 +99,10 @@ if ('wiiu' -in $selected.system) {
     @{source=$url; version='2.6'; archive_sha256=$hash} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $localRoot 'cemu-manifest.json')
     Write-Host 'Cemu installed; configure controllers and game-specific requirements in Cemu.'
 }
-Write-Host 'Open Core profiles in MultiConsole for per-console setup guides.'
+$nativeSystems = @($selected.system | Where-Object { $_ -in @('ps2','xbox') })
+if ($nativeSystems.Count -gt 0) { & (Join-Path $PSScriptRoot 'setup-expanded-consoles.ps1') -Systems $nativeSystems }
+Write-Host 'Open Emulators in MultiConsole for per-console setup guides.'
 Write-Host 'No game dumps, console keys, or PPSSPP assets were installed.'
-foreach ($preset in ($selected | Where-Object { $_.executable -and $_.system -ne 'wiiu' })) {
+foreach ($preset in ($selected | Where-Object { $_.executable -and $_.system -notin @('wiiu','ps2','xbox') })) {
     Write-Host "$($preset.name): manual installation required. $($preset.docs)"
 }

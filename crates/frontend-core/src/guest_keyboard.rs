@@ -260,10 +260,17 @@ fn apply_with_client(client: reqwest::blocking::Client, ip: String, layout: &Lay
         .take(1025)
         .read_to_string(&mut body)
         .map_err(|_| "Invalid host response")?;
-    if body.len() > 1024
-        || serde_json::from_str::<serde_json::Value>(&body).ok()
-            != Some(serde_json::json!({"status": true}))
-    {
+    if body.len() > 1024 {
+        return Err("Keyboard host response exceeds the limit.".into());
+    }
+    validate_ack(&body)
+}
+
+fn validate_ack(body: &str) -> Result<()> {
+    let value: serde_json::Value =
+        serde_json::from_str(body).map_err(|_| "Invalid keyboard host response.")?;
+    crate::remote_compat::Contract::Keyboard.validate(&value)?;
+    if value.get("status") != Some(&serde_json::Value::Bool(true)) {
         return Err(
             "The host did not accept these controls. Check this PC's pairing and update the host."
                 .into(),
@@ -275,6 +282,22 @@ fn apply_with_client(client: reqwest::blocking::Client, ip: String, layout: &Lay
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn keyboard_ack_allows_additive_metadata_but_requires_acceptance() {
+        assert!(validate_ack(r#"{"status":true}"#).is_ok());
+        assert!(
+            validate_ack(r#"{"status":true,"v":1,"app_version":"0.1.4","note":"ready"}"#).is_ok()
+        );
+        for body in [
+            r#"{"status":false}"#,
+            r#"{"status":"true"}"#,
+            "{}",
+            r#"{"status":true,"v":2}"#,
+            r#"{"status":true,"required_features":["future-layout"]}"#,
+        ] {
+            assert!(validate_ack(body).is_err());
+        }
+    }
     #[test]
     fn validates_and_round_trips_layout() {
         let home = tempfile::tempdir().unwrap();

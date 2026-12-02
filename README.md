@@ -11,6 +11,11 @@ your own GitHub sign-in and repository invitation. Downloads are verified and
 Defender-scanned; **Install & restart** keeps games, saves and profiles.
 See [update and release instructions](docs/GITHUB-UPDATES.md).
 
+Game Boy/Color/Advance, PS1 and PSP have per-console keyboard/gamepad profiles.
+PS2, original Xbox, PS3 and Xbox 360 use their native emulator controller setup.
+See [console support and limitations](docs/CONSOLE-SUPPORT.md) for installation,
+Multitap, required firmware and the distinction between local and online play.
+
 ## Multiplayer
 
 Open **Multiplayer** and choose **Local play**, **LAN · same network**, or
@@ -18,7 +23,7 @@ Open **Multiplayer** and choose **Local play**, **LAN · same network**, or
 
 ### Playing on one PC
 
-In **Local play**, choose an N64, GameCube or Wii game from the cover grid.
+In **Local play**, choose a supported console game from the cover grid.
 Assign each active player, then choose **Save & play**. For N64 and GameCube,
 select a saved control profile and its connected controller. **Map or edit
 profiles** opens the mapper; **Back to local multiplayer** returns to the setup.
@@ -35,7 +40,7 @@ Physical multi-remote assignment still needs hardware testing.
 
 ### Saved controller layouts
 
-Open **Controls → Nintendo 64** or **GameCube**. Use **New profile**
+Open **Controls** and choose N64, GameCube, Game Boy/Color/Advance, PS1 or PSP. Use **New profile**
 to create a named keyboard, Xbox or PlayStation layout, or **Duplicate profile**
 to make another player's version. **Edit profile** edits a separate draft;
 **Cancel** preserves the saved layout. Guided mapping captures each button or
@@ -48,7 +53,8 @@ Profiles persist per console in `settings.json`. Reconnecting does not erase
 bindings. Select the connected controller beside the profile if its device
 number changed; automatic unique-device reassociation is not implemented.
 Windows combines physical keyboards, so same-PC keyboard players need separate
-keys. Up to four local profiles can be assigned. Online hosting can use Player
+keys. Handheld cores accept one local player; supported home-console setups
+accept up to four. Online hosting can use Player
 1's saved profile; N64/GameCube guests still supply one player per joining PC.
 Wii's experimental online mode supports multiple local and remote players on
 the same PC, with up to four explicit (PC, physical remote) assignments.

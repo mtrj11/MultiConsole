@@ -94,6 +94,34 @@ pub struct Room {
     pub clients: u8,
 }
 impl Room {
+    pub(crate) fn from_response(value: serde_json::Value) -> Result<Self> {
+        crate::remote_compat::Contract::WiiLobby.validate(&value)?;
+        let room: Self = serde_json::from_value(value)
+            .map_err(|_| "The host returned an incomplete Wii lobby response.")?;
+        let mut assigned = std::collections::HashSet::new();
+        if !nonce(&room.session)
+            || room.revision == 0
+            || !matches!(room.phase.as_str(), "waiting" | "starting" | "playing")
+            || !matches!(room.mask, 3 | 7 | 15)
+            || room.clients > 3
+            || !identity(&room.you)
+            || (room.you == "@host" && !room.ticket.is_empty())
+            || (room.you != "@host" && !nonce(&room.ticket))
+            || room.slots.iter().enumerate().any(|(i, slot)| {
+                (!slot.uuid.is_empty() && !identity(&slot.uuid))
+                    || (!slot.device.is_empty()
+                        && (!device_id(&slot.device) || slot.uuid.is_empty()))
+                    || (slot.ready && (slot.device.is_empty() || slot.uuid.is_empty()))
+                    || (room.mask & (1 << i) == 0
+                        && (!slot.uuid.is_empty() || slot.ready || !slot.device.is_empty()))
+                    || (!slot.device.is_empty() && !assigned.insert((&slot.uuid, &slot.device)))
+            })
+        {
+            return Err("Invalid Wii lobby assignments. Rejoin the host's lobby.".into());
+        }
+        Ok(room)
+    }
+
     pub fn request(&self, action: &str) -> serde_json::Value {
         if self.you == "@host" {
             serde_json::json!({"action":action})
@@ -130,19 +158,51 @@ pub struct Lobby {
     pub mask: u8,
 }
 #[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Assigned {
     device: String,
     player: u8,
     nunchuk: bool,
 }
 #[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Lease {
     v: u8,
     session: String,
     epoch: u64,
     assignments: Vec<Assigned>,
+}
+fn nonce(value: &str) -> bool {
+    value.len() == 32 && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+fn device_id(value: &str) -> bool {
+    (16..=64).contains(&value.len())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+fn identity(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 64 && !value.chars().any(char::is_control)
+}
+impl Lease {
+    fn from_response(value: serde_json::Value) -> Result<Self> {
+        crate::remote_compat::Contract::WiiInput.validate(&value)?;
+        let lease: Self = serde_json::from_value(value)
+            .map_err(|_| "The host returned incomplete Wii controller assignments.")?;
+        let mut players = std::collections::HashSet::new();
+        let mut devices = std::collections::HashSet::new();
+        if !nonce(&lease.session)
+            || lease.epoch == 0
+            || lease.assignments.len() > 4
+            || lease.assignments.iter().any(|a| {
+                !(1..=4).contains(&a.player)
+                    || !device_id(&a.device)
+                    || !players.insert(a.player)
+                    || !devices.insert(&a.device)
+            })
+        {
+            return Err("Invalid Wii controller assignments. Rejoin the host's lobby.".into());
+        }
+        Ok(lease)
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -218,12 +278,7 @@ impl Endpoint {
         if value["unsupported"] == true {
             return Err("This host has no pre-game Wii lobby. Use Join running game, or ask the host to open a Wii lobby.".into());
         }
-        let room: Room = serde_json::from_value(value)
-            .map_err(|_| "Incompatible lobby update. Install the same update on both PCs.")?;
-        if room.v != 1 || room.slots.len() != 4 || room.mask > 15 {
-            return Err("Invalid lobby response.".into());
-        }
-        Ok(room)
+        Room::from_response(value)
     }
     pub fn leave(&self, room: &Room) -> Result<()> {
         self.request_path("room", Some(room.request("leave")))?;
@@ -349,21 +404,7 @@ impl Provider {
                         peer_checked = Instant::now();
                     }
                     if lease.is_none() || refreshed.elapsed() > Duration::from_secs(1) {
-                        let new: Lease =
-                            serde_json::from_value(endpoint.request(None)?).map_err(|_| {
-                                "Join the host's Wii lobby before connecting controllers."
-                            })?;
-                        if new.v != 2
-                            || new.session.len() != 32
-                            || !new.session.bytes().all(|b| b.is_ascii_hexdigit())
-                            || new.assignments.len() > 4
-                            || new
-                                .assignments
-                                .iter()
-                                .any(|a| a.player < 1 || a.player > 4 || a.device.len() > 64)
-                        {
-                            return Err("Wii versions do not match. Install the same update on both PCs, then reconnect.".into());
-                        }
+                        let new = Lease::from_response(endpoint.request(None)?)?;
                         if lease
                             .as_ref()
                             .is_none_or(|old| old.epoch != new.epoch || old.session != new.session)
@@ -402,7 +443,7 @@ impl Provider {
                     }
                     seq = seq.checked_add(1).ok_or("Wii session sequence exhausted")?;
                     let current = lease.as_ref().ok_or("No Wii lease")?;
-                    endpoint.request(Some(serde_json::json!({"v":2,"session":current.session,"epoch":current.epoch,"sequence":seq,"samples":value.samples})))?;
+                    endpoint.request(Some(serde_json::json!({"v":current.v,"session":current.session,"epoch":current.epoch,"sequence":seq,"samples":value.samples})))?;
                     Ok(())
                 })();
                 if let Ok(mut message) = message.lock() {
@@ -492,6 +533,109 @@ impl Drop for Provider {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn baseline_room() -> serde_json::Value {
+        serde_json::json!({"v":1,"session":"a".repeat(32),"revision":1,
+            "phase":"waiting","mask":15,"you":"paired-guest","ticket":"b".repeat(32),
+            "slots":[
+                {"uuid":"@host","device":"c".repeat(16),"nunchuk":false,"ready":true},
+                {"uuid":"paired-guest","device":"d".repeat(16),"nunchuk":true,"ready":true},
+                {"uuid":"","device":"","nunchuk":false,"ready":false},
+                {"uuid":"","device":"","nunchuk":false,"ready":false}],"clients":1})
+    }
+    fn baseline_lease() -> serde_json::Value {
+        serde_json::json!({"v":2,"session":"a".repeat(32),"epoch":1,
+            "assignments":[{"device":"d".repeat(16),"player":2,"nunchuk":true}]})
+    }
+    #[test]
+    fn baseline_and_newer_responses_keep_player_two_and_wire_requests() {
+        for app in [None, Some("0.1.3"), Some("0.1.4"), Some("2.0.0")] {
+            let mut lobby = baseline_room();
+            let mut input = baseline_lease();
+            if let Some(app) = app {
+                lobby["app_version"] = app.into();
+                lobby["required_features"] = serde_json::json!(["wii-lobby-v1"]);
+                input["app_version"] = app.into();
+                input["required_features"] = serde_json::json!(["wii-input-v2"]);
+                input["assignments"][0]["display_name"] = "Player two".into();
+            }
+            let room = Room::from_response(lobby).unwrap();
+            let lease = Lease::from_response(input).unwrap();
+            assert_eq!(lease.assignments[0].player, 2);
+            assert_eq!(room.slots[1].uuid, "paired-guest");
+            assert_eq!(
+                room.claim(1, &"d".repeat(16), true, false),
+                serde_json::json!({
+                "action":"claim","session":"a".repeat(32),"ticket":"b".repeat(32),
+                "revision":1,"player":2,"device":"d".repeat(16),"nunchuk":true,"release":false})
+            );
+            assert_eq!(
+                room.request("poll"),
+                serde_json::json!({"action":"poll",
+                "session":"a".repeat(32),"ticket":"b".repeat(32)})
+            );
+        }
+    }
+    #[test]
+    fn incompatible_or_malformed_lobby_is_rejected() {
+        for (key, bad) in [
+            ("v", serde_json::json!(2)),
+            ("mask", serde_json::json!(0)),
+            ("phase", serde_json::json!("future")),
+            ("ticket", serde_json::json!("")),
+            ("clients", serde_json::json!(4)),
+            ("session", serde_json::json!(null)),
+            ("revision", serde_json::json!(0)),
+            ("required_features", serde_json::json!(["future-slots"])),
+        ] {
+            let mut room = baseline_room();
+            room[key] = bad;
+            assert!(Room::from_response(room).is_err(), "{key}");
+        }
+        let mut room = baseline_room();
+        room["slots"][2] = room["slots"][1].clone();
+        assert!(Room::from_response(room).is_err());
+        let mut room = baseline_room();
+        room.as_object_mut().unwrap().remove("slots");
+        assert!(Room::from_response(room).is_err());
+    }
+    #[test]
+    fn controller_lease_rejects_unknown_protocol_and_conflicting_assignments() {
+        for (key, bad) in [
+            ("v", serde_json::json!(1)),
+            ("v", serde_json::json!(3)),
+            ("epoch", serde_json::json!(0)),
+            ("session", serde_json::json!(null)),
+            ("required_features", serde_json::json!(["future-input"])),
+        ] {
+            let mut lease = baseline_lease();
+            lease[key] = bad;
+            assert!(Lease::from_response(lease).is_err(), "{key}");
+        }
+        for (key, bad) in [
+            ("player", serde_json::json!(0)),
+            ("player", serde_json::json!(5)),
+            ("device", serde_json::json!("")),
+            ("device", serde_json::json!("not-a-device-id!!")),
+        ] {
+            let mut lease = baseline_lease();
+            lease["assignments"][0][key] = bad;
+            assert!(Lease::from_response(lease).is_err());
+        }
+        for same_player in [true, false] {
+            let mut lease = baseline_lease();
+            let mut second = lease["assignments"][0].clone();
+            if same_player {
+                second["device"] = "e".repeat(16).into();
+            } else {
+                second["player"] = 3.into();
+            }
+            lease["assignments"].as_array_mut().unwrap().push(second);
+            assert!(Lease::from_response(lease).is_err());
+        }
+        let mut lease = baseline_lease();
+        lease.as_object_mut().unwrap().remove("epoch");
+        assert!(Lease::from_response(lease).is_err());
+    }
     #[test]
     #[cfg(windows)]
     #[ignore = "Runs scanned host and three separately paired Moonlight clients. Set MULTICONSOLE_WII_TEST_HOME; prepare local/wii-lobby-guest-0..2"]

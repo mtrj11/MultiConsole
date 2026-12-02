@@ -592,7 +592,7 @@ pub struct LobbyStatus {
 }
 impl HostApi {
     pub fn room(&self, body: Option<Value>) -> Result<crate::wii_stream::Room> {
-        serde_json::from_value(self.request("multiconsole/room", body)?).map_err(|e| e.to_string())
+        crate::wii_stream::Room::from_response(self.request("multiconsole/room", body)?)
     }
     pub fn lobby(&self) -> Result<LobbyStatus> {
         serde_json::from_value(self.request("multiconsole/lobby", None)?).map_err(|e| e.to_string())

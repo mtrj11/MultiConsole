@@ -10,6 +10,7 @@ mod controllers;
 mod gamepad_input;
 mod lan_play;
 mod local_play;
+mod native_controls;
 mod remote_tools;
 mod thumbnails;
 mod updates;

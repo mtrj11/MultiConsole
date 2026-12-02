@@ -19,6 +19,9 @@ package instead. The app refuses to mix incompatible runtime and frontend files.
 If recovery fails, the updater keeps its backup and opens its log instead of
 launching an uncertain installation. Keep those files and rerun the updater.
 
+Matching app versions are not required for remote play. Compatible streaming and
+controller protocols are required; see [Remote compatibility](REMOTE-COMPATIBILITY.md).
+
 ## Publishing an update
 
 1. Bump the workspace version in Cargo.toml. Run the Rust tests, Clippy, and the

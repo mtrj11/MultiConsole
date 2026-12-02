@@ -225,8 +225,19 @@ impl LocalPlay {
             .iter()
             .find(|p| p.id == game.profile_id)
             .ok_or("This game's emulator is missing.")?;
-        if !frontend_core::remote_play::supported(profile) || profile.system != game.system {
-            return Err("Local setup supports the bundled N64, GameCube and Wii emulators. Other emulators use their own controller settings.".into());
+        if profile.system != game.system {
+            return Err("The selected emulator belongs to a different console.".into());
+        }
+        if crate::native_controls::local_multiplayer(profile) {
+            return Ok(store.settings.clone());
+        }
+        if !(frontend_core::control_profiles::supported(profile)
+            || (game.system == "wii" && frontend_core::remote_play::supported(profile)))
+        {
+            return Err(
+                "This emulator uses its own controller settings. Open Controls to set it up."
+                    .into(),
+            );
         }
         let mut settings = store.settings.clone();
         let slots = if game.system == "wii" {
@@ -249,7 +260,7 @@ impl LocalPlay {
                 .ok_or("Unsupported console.")?
                 .clone();
             console.enabled = true;
-            console.validate_players()?;
+            console.validate_for_system(&game.system)?;
             let slots = std::array::from_fn(|i| console.profile(i).is_some());
             *settings.console_controls.console_mut(&game.system).unwrap() = console;
             slots
@@ -347,7 +358,9 @@ impl LocalPlay {
                     self.worker = Some(rx);
                 }
                 ui.add_space(12.0);
-                if let Some(Ok(Some(limit))) = self.metadata.get(&game.id) {
+                if crate::native_controls::has_setup(&game.system) {
+                    ui.small("Local player limit depends on the game. Set up players in the emulator below.");
+                } else if let Some(Ok(Some(limit))) = self.metadata.get(&game.id) {
                     ui.label(format!("Up to {} controller slot(s).", limit.players));
                     if let Some(note) = limit.note { ui.small(note); }
                 } else if self.metadata.contains_key(&game.id) {
@@ -359,6 +372,10 @@ impl LocalPlay {
                 } else { ui.label("Checking controller limit…"); }
                 ui.add_space(12.0);
                 ui.strong("2. Assign controllers");
+                if crate::native_controls::has_setup(&game.system) {
+                    if ui.button("Configure controllers").clicked() { action = Some(Action::Controls(game.system.clone())); }
+                    ui.small("Player assignments and game limits are managed in the emulator. Choose a multiplayer mode after launching.");
+                }
                 if game.system == "wii" {
                     Self::wii_players(ui, wii);
                     ui.horizontal_wrapped(|ui| {
@@ -367,7 +384,8 @@ impl LocalPlay {
                     });
                 } else if let Some(console) = controls.console_mut(&game.system) {
                     console.initialize(&game.system, &store.settings.keyboard_controls);
-                    for i in 0..4 {
+                    crate::control_profiles::console_options(ui, &game.system, console);
+                    for i in 0..frontend_core::control_profiles::max_players(&game.system) {
                         ui.horizontal_wrapped(|ui| {
                             ui.label(format!("Player {}", i + 1));
                             let label = console.profile(i).map(|p| p.name.clone()).unwrap_or("Not playing".into());
@@ -403,7 +421,7 @@ impl LocalPlay {
         });
         ui.separator();
         if running {
-            ui.label("A game is running. Close it before changing the local setup.");
+            ui.label("Close the game or emulator setup window before changing the local setup.");
             return action;
         }
         if let Some(game) = store.library.games.iter().find(|g| g.id == self.game_id) {
@@ -422,13 +440,23 @@ impl LocalPlay {
             });
             ui.horizontal_wrapped(|ui| {
                 if ui
-                    .add_enabled(ready.is_ok(), egui::Button::new("Save & play"))
+                    .add_enabled(
+                        ready.is_ok(),
+                        egui::Button::new(if crate::native_controls::has_setup(&game.system) {
+                            "Play"
+                        } else {
+                            "Save & play"
+                        }),
+                    )
                     .clicked()
                 {
                     action = Some(Action::Play(game.clone()));
                 }
                 if ui
-                    .add_enabled(candidate.is_ok(), egui::Button::new("Save player setup"))
+                    .add_enabled(
+                        candidate.is_ok() && !crate::native_controls::has_setup(&game.system),
+                        egui::Button::new("Save player setup"),
+                    )
                     .clicked()
                 {
                     action = Some(Action::Save(game.clone()));
@@ -439,7 +467,9 @@ impl LocalPlay {
                     controls.console(&game.system)
                         != store.settings.console_controls.console(&game.system)
                 };
-                ui.small(if dirty {
+                ui.small(if crate::native_controls::has_setup(&game.system) {
+                    "Uses emulator controller settings"
+                } else if dirty {
                     "Unsaved changes"
                 } else {
                     "Uses saved profiles"
@@ -540,7 +570,9 @@ impl LocalPlay {
                 })
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut self.console, String::new(), "All consoles");
-                    for id in ["n64", "gamecube", "wii"] {
+                    for id in [
+                        "n64", "gamecube", "wii", "ps1", "ps2", "ps3", "xbox", "xbox360",
+                    ] {
                         ui.selectable_value(
                             &mut self.console,
                             id.into(),
@@ -555,14 +587,16 @@ impl LocalPlay {
             .games
             .iter()
             .filter(|g| {
-                matches!(g.system.as_str(), "n64" | "gamecube" | "wii")
-                    && (self.console.is_empty() || g.system == self.console)
+                matches!(
+                    g.system.as_str(),
+                    "n64" | "gamecube" | "wii" | "ps1" | "ps2" | "ps3" | "xbox" | "xbox360"
+                ) && (self.console.is_empty() || g.system == self.console)
                     && g.title.to_lowercase().contains(&query)
             })
             .collect();
         games.sort_by_cached_key(|g| g.title.to_lowercase());
         if games.is_empty() {
-            ui.label("No matching games. Add an N64, GameCube or Wii game from Library.");
+            ui.label("No matching multiplayer games. Add a game from Library.");
             return;
         }
         let columns = ((ui.available_width() + 12.0) / 172.0).floor().max(1.0) as usize;

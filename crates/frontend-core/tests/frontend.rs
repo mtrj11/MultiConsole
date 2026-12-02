@@ -330,6 +330,11 @@ fn extracted_playstation_scan_ignores_binary_assets_and_uses_game_folder_title()
 fn each_bundled_adapter_builds_a_launch_plan_for_a_supported_file() {
     let dir = tempfile::tempdir().unwrap();
     let (settings, _) = fixture(dir.path());
+    for asset in ["PPSSPP/flash0/font/ltn0.pgf", "PPSSPP/ppge_atlas.zim"] {
+        let path = settings.firmware_dir.join(asset);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "fixture asset").unwrap();
+    }
     for preset in frontend_core::core_presets() {
         let mut profile = preset.profile(dir.path());
         match &mut profile.backend {

@@ -149,6 +149,15 @@ impl Settings {
                 changed = true;
             }
         }
+        // Materialize disabled defaults once, so merely opening Controls does not
+        // create an unsaved draft or block updates. Existing named layouts stay intact.
+        for system in crate::control_profiles::MAPPED_SYSTEMS {
+            let console = self.console_controls.console_mut(system).unwrap();
+            if console.profiles.is_empty() {
+                console.initialize(system, &self.keyboard_controls);
+                changed = true;
+            }
+        }
         changed
     }
 
@@ -181,6 +190,14 @@ impl Settings {
                 }
                 if !core_path.is_file() {
                     return Err(format!("Core file not found: {}", core_path.display()));
+                }
+                if profile.system == "psp"
+                    && crate::control_profiles::supported(profile)
+                    && ["PPSSPP/flash0/font/ltn0.pgf", "PPSSPP/ppge_atlas.zim"]
+                        .iter()
+                        .any(|path| !self.firmware_dir.join(path).is_file())
+                {
+                    return Err("PSP support files are missing. Open Emulators → PPSSPP → Setup guide, then install assets matching your core in the firmware/PPSSPP folder.".into());
                 }
             }
             Backend::Standalone { executable, .. } => {

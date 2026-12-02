@@ -67,6 +67,15 @@
     "docs": "https://cemu.info/"
   },
   {
+    "id": "gb-mgba",
+    "system": "gb",
+    "name": "mGBA",
+    "core": "mgba",
+    "extensions": ["gb"],
+    "setup": "No BIOS required. One player per game; link-cable multiplayer is not supported by this integration.",
+    "docs": "https://docs.libretro.com/library/mgba/"
+  },
+  {
     "id": "gbc-mgba",
     "system": "gbc",
     "name": "mGBA",
@@ -104,6 +113,26 @@
     ],
     "setup": "Requires a BIOS for your game's region: scph5500.bin (Japan), scph5501.bin (US), or scph5502.bin (Europe) in the firmware folder. Import the CUE or playlist, keeping its track files beside it.",
     "docs": "https://docs.libretro.com/library/beetle_psx_hw/"
+  },
+  {
+    "id": "ps2-pcsx2",
+    "system": "ps2",
+    "name": "PCSX2",
+    "executable": "runtime/pcsx2/pcsx2-qt.exe",
+    "args": ["--", "{rom}"],
+    "extensions": ["iso", "chd", "cso", "bin", "elf"],
+    "setup": "Install PCSX2 and select its executable in Edit emulator. Complete its first-run setup with your own PS2 BIOS. Use Settings → Controllers for keyboard or gamepad profiles. Two controller ports by default; supported games can use Multitap. Saves and profiles stay in PCSX2.",
+    "docs": "https://pcsx2.net/docs/setup/"
+  },
+  {
+    "id": "xbox-xemu",
+    "system": "xbox",
+    "name": "xemu",
+    "executable": "runtime/xemu/xemu.exe",
+    "args": ["-dvd_path", "{rom}"],
+    "extensions": ["iso"],
+    "setup": "Install xemu and select its executable in Edit emulator. Supply your own MCPX boot ROM, flash BIOS and Xbox hard disk image in xemu. Games need an Xbox XISO disc image. Use Input to assign up to four controllers. Saves and controller settings stay in xemu.",
+    "docs": "https://xemu.app/docs/required-files/"
   },
   {
     "id": "psp-ppsspp",

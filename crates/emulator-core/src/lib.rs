@@ -37,6 +37,7 @@ macro_rules! systems {
 // Scope catalogue, NOT a claim of compatibility. Includes N64-generation peers.
 systems![
     ("n64", "Nintendo 64", "Nintendo", CpuPrototype),
+    ("gb", "Game Boy", "Nintendo", Planned),
     ("gbc", "Game Boy Color", "Nintendo", Planned),
     ("gba", "Game Boy Advance", "Nintendo", Planned),
     ("gamecube", "GameCube", "Nintendo", Planned),

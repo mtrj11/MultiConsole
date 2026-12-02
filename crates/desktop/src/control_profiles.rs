@@ -3,6 +3,20 @@ use eframe::egui;
 use frontend_core::control_profiles::{self, Console, Device, Profile};
 use std::time::{Duration, Instant};
 
+pub fn console_options(ui: &mut egui::Ui, system: &str, controls: &mut Console) {
+    if system != "ps1" {
+        return;
+    }
+    ui.checkbox(&mut controls.ps1_dualshock, "Use DualShock (analog sticks)")
+        .on_hover_text("To toggle analog mode in-game, hold Start + Select + L1 + L2 + R1 + R2 for one second.");
+    ui.small("Leave off for games that require a digital controller.");
+    ui.checkbox(
+        &mut controls.ps1_multitap,
+        "Multitap on Port 1 (up to 4 players)",
+    );
+    ui.small("Enable only for games with Multitap support. Players 1–4 use slots A–D on Port 1.");
+}
+
 #[derive(Default)]
 pub struct Editor {
     profile: String,
@@ -117,7 +131,9 @@ impl Editor {
         if self.draft.is_none() {
             ui.checkbox(&mut controls.enabled, "Use saved profiles for local play");
             ui.small("Choose a profile and controller for each player.");
-            ui.small("N64 and GameCube online play supports one player per PC. Guest controls are set in Multiplayer.");
+            if matches!(system, "n64" | "gamecube") {
+                ui.small("N64 and GameCube online play supports one player per PC. Guest controls are set in Multiplayer.");
+            }
             ui.strong("Connected controllers");
             match snapshot.as_ref() {
                 Some(state) if !state.pads.is_empty() => {
@@ -157,7 +173,13 @@ impl Editor {
                 _ => {}
             }
             ui.strong("Players on this PC");
-            for index in 0..4 {
+            if matches!(system, "gb" | "gbc" | "gba") {
+                ui.small("One player per game. Link-cable multiplayer is not supported here.");
+            } else if system == "psp" {
+                ui.small("One player per game. PSP wireless multiplayer is not connected to the launcher lobby.");
+            }
+            console_options(ui, system, controls);
+            for index in 0..control_profiles::max_players(system) {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(format!("Player {}", index + 1));
                     let name = controls
@@ -502,7 +524,10 @@ impl Editor {
             }
             self.draft = Some(draft);
         }
-        ui.small("Changes apply next launch. Original N64 and GameCube controllers require compatible USB adapters.");
+        ui.small("Changes apply next launch.");
+        if matches!(system, "n64" | "gamecube") {
+            ui.small("Original N64 and GameCube controllers require compatible USB adapters.");
+        }
         save
     }
     fn advance(&mut self, system: &str, index: usize) {

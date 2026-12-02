@@ -299,6 +299,7 @@ fn repository(system: &str) -> Option<&'static str> {
         "wiiu" => "Nintendo_-_Wii_U",
         "switch" => "Nintendo_-_Nintendo_Switch",
         "gba" => "Nintendo_-_Game_Boy_Advance",
+        "gb" => "Nintendo_-_Game_Boy",
         "gbc" => "Nintendo_-_Game_Boy_Color",
         "ps1" => "Sony_-_PlayStation",
         "psp" => "Sony_-_PlayStation_Portable",

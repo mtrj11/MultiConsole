@@ -9,6 +9,7 @@ mod launch;
 mod library;
 pub mod multiplayer;
 mod presets;
+mod remote_compat;
 pub mod remote_play;
 mod settings;
 mod stream_profile;

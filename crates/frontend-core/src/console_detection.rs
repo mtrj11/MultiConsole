@@ -41,12 +41,30 @@ pub fn detect_console(path: &Path) -> Result<Option<(&'static str, &'static str)
         .to_ascii_lowercase();
     if !matches!(
         ext.as_str(),
-        "z64" | "v64" | "n64" | "bin" | "iso" | "gcm" | "wbfs" | "rvz" | "wua"
+        "gb" | "gbc"
+            | "gba"
+            | "z64"
+            | "v64"
+            | "n64"
+            | "bin"
+            | "iso"
+            | "gcm"
+            | "wbfs"
+            | "rvz"
+            | "wua"
     ) {
         return Ok(None);
     }
     let mut file = File::open(path).map_err(|e| e.to_string())?;
     let size = file.metadata().map_err(|e| e.to_string())?.len();
+    if matches!(ext.as_str(), "gb" | "gbc" | "gba" | "bin") {
+        if let Some(system) = handheld(&mut file, size)? {
+            return Ok(Some((system, system)));
+        }
+        if ext != "bin" {
+            return Ok(None);
+        }
+    }
     if ext == "wua" {
         return wua(&mut file, size).map(|()| Some(("wiiu", "wua")));
     }
@@ -74,6 +92,70 @@ pub fn detect_console(path: &Path) -> Result<Option<(&'static str, &'static str)
         return Ok(Some(("n64", ext)));
     }
     Ok(disc_system(&header).map(|system| (system, "iso")))
+}
+
+// Cartridge identity only, not a ROM integrity check. Offsets/signatures follow
+// mGBA src/{gb,gba}/gb{,a}.c; checksums reject renamed data and broken headers.
+fn handheld(file: &mut File, size: u64) -> Result<Option<&'static str>> {
+    if !(0x150..=32 * 1024 * 1024).contains(&size) {
+        return Ok(None);
+    }
+    let h = read_at::<0x150>(file, 0)?;
+    if size >= 16384 && h[0x104..0x108] == [0xce, 0xed, 0x66, 0x66] {
+        let checksum = h[0x134..0x14d]
+            .iter()
+            .fold(0u8, |sum, b| sum.wrapping_sub(*b).wrapping_sub(1));
+        if checksum == h[0x14d] {
+            return Ok(Some(if h[0x143] & 0x80 != 0 { "gbc" } else { "gb" }));
+        }
+    }
+    if h[3] == 0xea && h[0xb2] == 0x96 {
+        let checksum = h[0xa0..0xbd]
+            .iter()
+            .fold(0u8, |sum, b| sum.wrapping_sub(*b))
+            .wrapping_sub(0x19);
+        if checksum == h[0xbd] {
+            return Ok(Some("gba"));
+        }
+    }
+    Ok(None)
+}
+
+#[cfg(test)]
+mod handheld_tests {
+    use super::*;
+    #[test]
+    fn header_detection_does_not_trust_filename_and_rejects_damage() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("misnamed.gba");
+        let mut data = vec![0; 32768];
+        data[0x104..0x108].copy_from_slice(&[0xce, 0xed, 0x66, 0x66]);
+        for (flag, system) in [(0, "gb"), (0x80, "gbc"), (0xc0, "gbc")] {
+            data[0x143] = flag;
+            data[0x14d] = data[0x134..0x14d]
+                .iter()
+                .fold(0u8, |sum, b| sum.wrapping_sub(*b).wrapping_sub(1));
+            std::fs::write(&path, &data).unwrap();
+            assert_eq!(detect_console(&path).unwrap(), Some((system, system)));
+        }
+        data[0x14d] ^= 1;
+        std::fs::write(&path, &data).unwrap();
+        assert_eq!(detect_console(&path).unwrap(), None);
+        data.fill(0);
+        data[3] = 0xea;
+        data[0xb2] = 0x96;
+        data[0xbd] = data[0xa0..0xbd]
+            .iter()
+            .fold(0u8, |sum, b| sum.wrapping_sub(*b))
+            .wrapping_sub(0x19);
+        std::fs::write(&path, &data).unwrap();
+        assert_eq!(detect_console(&path).unwrap(), Some(("gba", "gba")));
+        data[0xbd] ^= 1;
+        std::fs::write(&path, &data).unwrap();
+        assert_eq!(detect_console(&path).unwrap(), None);
+        std::fs::write(&path, [0; 12]).unwrap();
+        assert_eq!(detect_console(&path).unwrap(), None);
+    }
 }
 
 fn read_at<const N: usize>(file: &mut File, offset: u64) -> Result<[u8; N]> {

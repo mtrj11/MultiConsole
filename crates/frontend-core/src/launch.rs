@@ -446,6 +446,35 @@ impl LaunchPlan {
                     crate::graphics::set_option(&mut config, "global_core_options", "true");
                     crate::graphics::set_option(&mut config, "game_specific_options", "false");
                 }
+                if let Some(controls) = console_controls.filter(|_| game.system == "ps1") {
+                    controls.validate_for_system("ps1")?;
+                    let mut options = active_core_options(
+                        &home,
+                        runtime_dir,
+                        &read_optional_config(&base_config)?,
+                        "Beetle PSX HW",
+                        &rom,
+                    )?;
+                    for (key, value) in [
+                        (
+                            "beetle_psx_hw_enable_multitap_port1",
+                            if controls.ps1_multitap {
+                                "enabled"
+                            } else {
+                                "disabled"
+                            },
+                        ),
+                        ("beetle_psx_hw_enable_multitap_port2", "disabled"),
+                        ("beetle_psx_hw_analog_toggle", "enabled"),
+                    ] {
+                        crate::graphics::set_option(&mut options, key, value);
+                    }
+                    let path = config_dir.join(format!("{}.opt", game.id));
+                    crate::settings::atomic_write(&path, options.as_bytes())?;
+                    managed_options = Some((path, options));
+                    crate::graphics::set_option(&mut config, "global_core_options", "true");
+                    crate::graphics::set_option(&mut config, "game_specific_options", "false");
+                }
                 if let Some((path, _)) = managed_options {
                     crate::graphics::set_option(
                         &mut config,
@@ -454,8 +483,8 @@ impl LaunchPlan {
                     );
                 }
                 if let Some(controls) = console_controls {
-                    if !crate::remote_play::supported(profile) {
-                        return Err("These control profiles need the bundled N64 or GameCube emulator. Choose it in Emulators, or turn off console profiles in Controls.".into());
+                    if !crate::control_profiles::supported(profile) {
+                        return Err("Saved controls do not support this emulator. Choose the recommended emulator in Emulators, or turn off saved profiles in Controls.".into());
                     }
                     controls.apply_local(&mut config, &game.system)?;
                 }
@@ -482,13 +511,16 @@ impl LaunchPlan {
                     for i in 0..4 {
                         args.push("--device".into());
                         args.push(
-                            format!(
-                                "{}:{}",
-                                i + 1,
-                                if controls.profile(i).is_some() { 1 } else { 0 }
-                            )
-                            .into(),
+                            format!("{}:{}", i + 1, controls.libretro_device(&game.system, i))
+                                .into(),
                         );
+                    }
+                    // Beetle exposes extra ports when a multitap is enabled. Explicitly
+                    // disconnect those outside our four-player layout; don't inherit defaults.
+                    if game.system == "ps1" {
+                        for port in 5..=8 {
+                            args.extend(["--device".into(), format!("{port}:0").into()]);
+                        }
                     }
                 }
                 args.push(rom.into_os_string());
