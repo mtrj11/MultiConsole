@@ -227,6 +227,68 @@ fn library_lock_blocks_second_writer_and_releases_on_close() {
 }
 
 #[test]
+fn removed_placeholders_stay_readable_but_are_not_added_to_new_setups() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = Settings::new(dir.path());
+    for id in [
+        "ps4",
+        "ps5",
+        "vita",
+        "switch",
+        "switch2",
+        "xboxone",
+        "xboxseries",
+    ] {
+        assert!(!frontend_core::supported_system(id));
+        assert!(!settings.profiles.iter().any(|p| p.system == id));
+    }
+    let mut legacy = settings.profiles[0].clone();
+    legacy.id = "my-old-ps5".into();
+    legacy.system = "ps5".into();
+    legacy.name = "Preserved custom setup".into();
+    settings.profiles.push(legacy.clone());
+    save_json(&dir.path().join("settings.json"), &settings).unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    assert_eq!(
+        store.settings.profiles.iter().find(|p| p.id == legacy.id),
+        Some(&legacy)
+    );
+    assert_eq!(
+        store.settings.profiles.len(),
+        frontend_core::core_presets().len() + 1
+    );
+    for console in &frontend_core::console_install::catalog().consoles {
+        assert!(frontend_core::supported_system(&console.system));
+    }
+    assert_eq!(
+        frontend_core::core_presets().len(),
+        frontend_core::console_install::catalog().consoles.len()
+    );
+}
+
+#[test]
+fn startup_update_checks_default_on_and_keep_a_saved_opt_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let original = Settings::new(dir.path());
+    assert!(original.check_updates_on_startup);
+    let mut old_json = serde_json::to_value(&original).unwrap();
+    old_json
+        .as_object_mut()
+        .unwrap()
+        .remove("check_updates_on_startup");
+    save_json(&dir.path().join("settings.json"), &old_json).unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    assert!(store.settings.check_updates_on_startup);
+    let mut settings = store.settings.clone();
+    settings.check_updates_on_startup = false;
+    store.commit_settings(settings).unwrap();
+    drop(store);
+    let store = Store::open(dir.path()).unwrap();
+    assert!(!store.settings.check_updates_on_startup);
+    assert_eq!(store.settings.profiles, original.profiles);
+}
+
+#[test]
 fn console_search_and_collection_filters_intersect_and_recent_sorts_newest() {
     use frontend_core::{Collection, Game};
     let make = |id: &str, system: &str, favorite, last_played| Game {

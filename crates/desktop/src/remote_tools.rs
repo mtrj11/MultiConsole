@@ -193,7 +193,7 @@ impl RemoteTools {
                 if connections.wii_connection_panel(ui, !session_running) { launch = Some(Action::Connect); }
                 ui.small("For local games, the emulator takes over when you launch. Check the player lights; press SYNC again if needed. Online lobbies keep these connections.");
                 ui.collapsing("Connection tools", |ui| {
-                    if ui.add_enabled(!session_running && !connections.busy() && !connections.wii_connected(), egui::Button::new("Install / repair connection tools")).clicked() { launch = Some(Action::InstallTools); }
+                    if ui.add_enabled(!session_running && !connections.busy() && !connections.wii_connected(), egui::Button::new("Check connection tools")).clicked() { launch = Some(Action::InstallTools); }
                 });
                 ui.separator();
             } else {

@@ -27,6 +27,12 @@ pub fn core_presets() -> &'static [CorePreset] {
     &PRESETS
 }
 
+/// Consoles with a maintained launch integration. The broader system registry
+/// stays readable for old libraries, but is not an installation/support list.
+pub fn supported_system(id: &str) -> bool {
+    core_presets().iter().any(|preset| preset.system == id)
+}
+
 impl CorePreset {
     pub fn profile(&self, local: &Path) -> CoreProfile {
         let suffix = if cfg!(windows) {

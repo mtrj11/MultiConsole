@@ -8,8 +8,9 @@ GET STARTED
 
 No Rust or Visual Studio installation is needed. Microsoft Defender must be
 available. Games, console keys, saves, accounts and pairing keys are not included.
-N64, GameCube, Wii, Wii U, GBA and GBC emulators are included. Other consoles
-need additional setup. Local play and joining require Windows 10/11 x64;
+Open Consoles to download the emulators you want. Nothing is selected by default.
+BIOS, firmware and controller requirements are listed for each console.
+You do not need any emulator or game installed to join a friend. Local play and joining require Windows 10/11 x64;
 hosting with game-only audio requires Windows 11 (build 20348 or newer).
 
 PLAY ON ONE PC
@@ -22,7 +23,8 @@ PLAY ON ONE PC
 
 JOIN A FRIEND
 1. Open Multiplayer. Choose LAN - same network or Online - Tailscale.
-2. Choose Join game. On LAN, enter the host's address.
+2. Choose Join game and install Join tools if prompted. On LAN, enter the
+   host's address.
    Over the internet, install Tailscale on both PCs and sign in.
    Friends can use different accounts. The host shares their PC in Tailscale;
    accept that invitation, then refresh the connection in MultiConsole.
@@ -31,13 +33,13 @@ JOIN A FRIEND
 3. Choose Pair with host once. Give the host the PIN shown in your launcher.
 4. Choose Join N64 / GameCube, or Join Wii lobby.
 
-Only the host needs the game. N64/GameCube allow one player per PC, up to four.
+Only the host needs the emulator, game and any required BIOS. N64/GameCube allow one player per PC, up to four.
 Each guest can change their own keys under My keybinds. Click the game view
 to give it keyboard focus. The host streams only the game and its audio.
 
 HOST A GAME
 Add your own game from the Library. In Multiplayer, choose Host game, a game
-and its player slots. Allow LAN hosting on a trusted Private network, or select
+and its player slots. Install Host tools if prompted. Allow LAN hosting on a trusted Private network, or select
 which Tailscale friends may connect. Approve new guests' pairing PINs.
 Do not forward router ports. Keep the launcher open while hosting.
 
@@ -51,7 +53,8 @@ Real Remote Plus, Nunchuk motion and DolphinBar gameplay still need hardware
 testing. Synthetic input and local multi-client streaming tests have passed.
 
 CONTROLS
-Controls > Nintendo 64 or GameCube > New profile opens guided mapping.
+Controls > Console shows that console's player assignments and saved layouts.
+Use Edit layout beside a player, or Manage saved layouts > New profile.
 Save profile, assign it to a player, then Save player setup. Use Edit profile
 to change it later. Same-PC keyboard players need different keys, even with
 two physical keyboards. Controller numbers can change after reconnecting.
@@ -69,7 +72,12 @@ your saves, game files and connection identities. Keep the Source directory
 and bundled license notices with the software.
 
 UPDATES
-Open Settings > Check for updates. Private releases require your GitHub
+MultiConsole checks GitHub when it starts and offers newer stable releases.
+Choose Update to open the update screen, or Not now to keep playing.
+Use Download update, then after verification and scanning,
+choose Install & restart. Nothing is installed without your choice.
+You can turn startup checks off in Settings, or use Check for updates there.
+Private releases require your GitHub
 account to be invited to the repository. Install the GitHub helper and sign in
 once under Private repository sign-in. Download an update, then choose Install
 & restart when ready. Downloads are verified and Defender-scanned. Games and

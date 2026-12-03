@@ -71,7 +71,9 @@
     "system": "gb",
     "name": "mGBA",
     "core": "mgba",
-    "extensions": ["gb"],
+    "extensions": [
+      "gb"
+    ],
     "setup": "No BIOS required. One player per game; link-cable multiplayer is not supported by this integration.",
     "docs": "https://docs.libretro.com/library/mgba/"
   },
@@ -119,9 +121,18 @@
     "system": "ps2",
     "name": "PCSX2",
     "executable": "runtime/pcsx2/pcsx2-qt.exe",
-    "args": ["--", "{rom}"],
-    "extensions": ["iso", "chd", "cso", "bin", "elf"],
-    "setup": "Install PCSX2 and select its executable in Edit emulator. Complete its first-run setup with your own PS2 BIOS. Use Settings → Controllers for keyboard or gamepad profiles. Two controller ports by default; supported games can use Multitap. Saves and profiles stay in PCSX2.",
+    "args": [
+      "--",
+      "{rom}"
+    ],
+    "extensions": [
+      "iso",
+      "chd",
+      "cso",
+      "bin",
+      "elf"
+    ],
+    "setup": "Install PCSX2 and select its executable in Edit emulator. Complete its first-run setup with your own PS2 BIOS. Use Settings \u2192 Controllers for keyboard or gamepad profiles. Two controller ports by default; supported games can use Multitap. Saves and profiles stay in PCSX2.",
     "docs": "https://pcsx2.net/docs/setup/"
   },
   {
@@ -129,8 +140,13 @@
     "system": "xbox",
     "name": "xemu",
     "executable": "runtime/xemu/xemu.exe",
-    "args": ["-dvd_path", "{rom}"],
-    "extensions": ["iso"],
+    "args": [
+      "-dvd_path",
+      "{rom}"
+    ],
+    "extensions": [
+      "iso"
+    ],
     "setup": "Install xemu and select its executable in Edit emulator. Supply your own MCPX boot ROM, flash BIOS and Xbox hard disk image in xemu. Games need an Xbox XISO disc image. Use Input to assign up to four controllers. Saves and controller settings stay in xemu.",
     "docs": "https://xemu.app/docs/required-files/"
   },
@@ -149,77 +165,6 @@
     ],
     "setup": "Install PPSSPP assets into firmware/PPSSPP using RetroArch's Core System Files Downloader. See the setup guide before playing.",
     "docs": "https://docs.libretro.com/library/ppsspp/"
-  },
-  {
-    "id": "saturn-beetle",
-    "system": "saturn",
-    "name": "Beetle Saturn",
-    "core": "mednafen_saturn",
-    "extensions": [
-      "cue",
-      "toc",
-      "m3u",
-      "ccd",
-      "chd"
-    ],
-    "setup": "Requires sega_101.bin for Japan or mpr-17933.bin for US/Europe in the firmware folder. Keep disc track files beside their CUE.",
-    "docs": "https://docs.libretro.com/library/beetle_saturn/"
-  },
-  {
-    "id": "dreamcast-flycast",
-    "system": "dreamcast",
-    "name": "Flycast",
-    "core": "flycast",
-    "extensions": [
-      "cdi",
-      "gdi",
-      "chd",
-      "cue",
-      "m3u"
-    ],
-    "setup": "Optional BIOS: firmware/dc/dc_boot.bin. Import the GDI/CUE descriptor, keeping all disc tracks together. Raw track .bin files are excluded from scans.",
-    "docs": "https://docs.libretro.com/library/flycast/"
-  },
-  {
-    "id": "ngp-beetle",
-    "system": "ngp",
-    "name": "Beetle NeoPop",
-    "core": "mednafen_ngp",
-    "extensions": [
-      "ngp",
-      "ngc"
-    ],
-    "setup": "No external BIOS required. Supports Neo Geo Pocket and Pocket Color.",
-    "docs": "https://docs.libretro.com/library/beetle_neopop/"
-  },
-  {
-    "id": "wonderswan-beetle",
-    "system": "wonderswan",
-    "name": "Beetle Cygne",
-    "core": "mednafen_wswan",
-    "extensions": [
-      "ws",
-      "wsc"
-    ],
-    "setup": "No external BIOS required. Supports WonderSwan and WonderSwan Color.",
-    "docs": "https://docs.libretro.com/library/beetle_cygne/"
-  },
-  {
-    "id": "switch-ryujinx",
-    "system": "switch",
-    "name": "Ryujinx / Ryubing",
-    "executable": "runtime/ryujinx/Ryujinx.exe",
-    "args": [
-      "{rom}"
-    ],
-    "extensions": [
-      "xci",
-      "nsp",
-      "nro",
-      "nso"
-    ],
-    "setup": "Manual setup: install Ryujinx/Ryubing and choose its executable with Edit profile. Install your own Switch firmware and prod.keys in the emulator, then configure controllers. Supports the original Switch; not Switch 2.",
-    "docs": "https://docs.ryujinx.app/guides/setup-guide/"
   },
   {
     "id": "xbox360-xenia",
@@ -251,37 +196,5 @@
     ],
     "setup": "Manual setup: install RPCS3, official PS3 firmware and configure controllers in RPCS3. Import PS3_GAME/USRDIR/EBOOT.BIN, or a homebrew SELF/ELF. Only EBOOT.BIN is accepted among .bin files. Install PKG games in RPCS3 first.",
     "docs": "https://rpcs3.net/quickstart"
-  },
-  {
-    "id": "ps4-shadps4",
-    "system": "ps4",
-    "name": "shadPS4 (experimental)",
-    "executable": "runtime/shadps4/shadPS4.exe",
-    "args": [
-      "-g",
-      "{rom}"
-    ],
-    "extensions": [
-      "bin",
-      "elf"
-    ],
-    "setup": "Experimental manual integration: select the shadPS4 emulator executable (not QtLauncher). Import an extracted game eboot.bin; supply your own required system modules and check upstream title compatibility. No games verified here.",
-    "docs": "https://github.com/shadps4-emu/shadPS4"
-  },
-  {
-    "id": "ps5-kytyps5",
-    "system": "ps5",
-    "name": "KytyPS5 (experimental)",
-    "executable": "runtime/kytyps5/kyty_emulator.exe",
-    "args": [
-      "--game",
-      "{rom}"
-    ],
-    "extensions": [
-      "zar",
-      "elf"
-    ],
-    "setup": "Experimental manual integration: install KytyPS5, select kyty_emulator.exe, and import a ZArchive game dump (.zar) or homebrew ELF. Directory-based games are not imported by this preset. No games verified here; behavior varies by build.",
-    "docs": "https://github.com/KytyPS5/KytyPS5"
   }
 ]

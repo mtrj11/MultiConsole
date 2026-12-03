@@ -256,6 +256,19 @@ fn download(home: &Path, repo: &str, asset: &Asset, private: bool) -> Result<Vec
     verify_bytes(&bytes, asset)?;
     Ok(bytes)
 }
+
+/// Fixed console assets use the same private-repository sign-in as app updates.
+pub(crate) fn console_asset(home: &Path, tag: &str, name: &str) -> Result<Vec<u8>> {
+    let endpoint = format!("repos/{REPOSITORY}/releases/tags/{tag}");
+    let private = helper(home).is_some();
+    let release: Release = serde_json::from_slice(&api(home, &endpoint, MAX_JSON, private, false)?)
+        .map_err(|_| "Could not read the console download release.")?;
+    if release.tag_name != tag {
+        return Err("Console release does not match this installer.".into());
+    }
+    let package = asset(&release, name, MAX_EXE)?;
+    download(home, REPOSITORY, &package, private)
+}
 fn verify_spec(bytes: &[u8], tag: &str) -> Result<()> {
     let spec: Spec = serde_json::from_slice(bytes)
         .map_err(|_| "This release has an invalid update manifest.")?;

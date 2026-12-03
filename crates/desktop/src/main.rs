@@ -4,6 +4,7 @@ mod app;
 mod artwork;
 mod artwork_source;
 mod cartridges;
+mod console_setup;
 mod control_profiles;
 mod controller_guide;
 mod controllers;
@@ -63,7 +64,11 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
     eframe::run_native(
-        "MultiConsole",
+        if cfg!(debug_assertions) || std::env::var_os("MULTICONSOLE_DEVELOPMENT").is_some() {
+            "MultiConsole · Development"
+        } else {
+            "MultiConsole"
+        },
         options,
         Box::new(|cc| {
             let _ = std::fs::write(

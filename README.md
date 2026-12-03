@@ -378,35 +378,30 @@ RetroArch and core libraries; the Windows setup script is not portable.
 
 ## Console integrations
 
-| Group | Profiles | Local setup status |
+Open **Consoles** to install only the emulators you want. No consoles are selected by default. Downloads are verified and Defender-scanned; each console lists any remaining BIOS, firmware or controller steps.
+
+| Consoles | Emulator | Controller setup |
 |---|---|---|
-| Nintendo | N64; GBC/GBA; GameCube/Wii; Wii U | RetroArch cores, Dolphin support files and Cemu installed |
-| Nintendo Switch (original) | Ryujinx / Ryubing | Manual emulator, firmware, keys and controller setup |
-| Optional | PS1, PSP, Saturn, Dreamcast, Neo Geo Pocket, WonderSwan | Core libraries installed; firmware/assets may still be required |
-| Optional | Xbox 360 / Xenia Canary; PS3 / RPCS3 | Manual emulator installation and configuration |
-| Experimental | PS4 / shadPS4; PS5 / KytyPS5 | Manual setup; no game playback verified here |
-| Not integrated | Xbox One, Xbox Series X/S, Switch 2 | No verified bundled runtime/adapter |
+| Game Boy, Game Boy Color, Game Boy Advance | mGBA | Named launcher layouts and guided mapping |
+| Nintendo 64 | Mupen64Plus-Next | Named launcher layouts and guided mapping |
+| GameCube, Wii | Dolphin | GameCube layouts and Wii Remote setup |
+| Wii U | Cemu | Cemu Input settings |
+| PlayStation | Beetle PSX HW | Named launcher layouts; BIOS required |
+| PSP | PPSSPP | Named launcher layouts |
+| PlayStation 2 | PCSX2 | PCSX2 controller profiles; BIOS required |
+| PlayStation 3 | RPCS3 | RPCS3 Pads; Sony firmware required |
+| Xbox | xemu | xemu Input settings; console boot files required |
+| Xbox 360 | Xenia Canary | Xenia input backend; game compatibility varies |
 
-The installer defaults to Nintendo through Wii U. Use
-`./scripts/setup-consoles.ps1 -Systems all` for all available core downloads;
-it prints manual-install requirements for standalone profiles it cannot install.
-Use **Core profiles → Edit profile** to select an installed executable. Setup links
-and per-console requirements appear on each profile. PS5 imports ZAR/ELF only;
-PS3/PS4 imports EBOOT.BIN and supported homebrew executables, excluding binary assets.
-Xbox 360 imports ISO/XEX; extensionless Xbox packages are not scanned.
+Installation support does not mean every game is compatible. Native-emulator controller mapping remains in those emulators. Commercial PS/Xbox gameplay has not yet been validated in this project. See [Console support](docs/CONSOLE-SUPPORT.md) for multiplayer limits and requirements.
 
-New presets are added to existing configurations without replacing any system
-that already has a customized profile. Add further profiles through the GUI:
+Guests can join N64, GameCube and Wii streams with only Join tools installed. Only the host needs the emulator, game and required console files. Other consoles do not yet have launcher online support.
 
-Open **Core profiles → Add profile**. Select a console, enter an ID, name, and
-extensions, then select either a Libretro library or a standalone executable.
-Standalone arguments use one argument per line, with `{rom}` for the game path.
-Arguments are passed directly without a shell. A second compatible core can be
-added without changing Rust code. A profile does not guarantee compatibility.
+Unsupported placeholder consoles are no longer offered. Existing custom profiles and games are preserved when updating. **Consoles → Emulator settings** opens a configured profile or adds a custom emulator for a supported console. Standalone arguments use one argument per line, with `{rom}` for the game path, and are passed directly without a shell.
 
 ## Controller configuration
 
-Open **Controllers** for optional Player 1 keyboard buttons and both analog sticks
+Open **Controls** for console-specific profiles, player assignments, and mapping
 across RetroArch consoles. Defaults: left stick I/J/K/L, right stick 8/4/5/6,
 RetroPad A/B = X/Z, Start = Enter. Keys produce full analog deflection. These
 bindings are session-only; disabling the profile restores the existing base config.

@@ -1,0 +1,78 @@
+//! Real download/scan/extraction smoke test. Always creates a fresh isolated home.
+use frontend_core::{console_install, ImportControl, Store};
+use std::{fs, path::PathBuf};
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()?;
+    let area = workspace.join("local/development-v1/installer-tests");
+    fs::create_dir_all(&area)?;
+    let mut systems: Vec<_> = std::env::args().skip(1).collect();
+    let home = if systems.first().is_some_and(|s| s == "--resume") {
+        systems.remove(0);
+        let name = systems.remove(0);
+        assert!(
+            name.starts_with("console-")
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        );
+        let path = area.join(name).canonicalize()?;
+        assert!(path.starts_with(area.canonicalize()?));
+        path
+    } else {
+        tempfile::Builder::new()
+            .prefix("console-")
+            .tempdir_in(area)?
+            .keep()
+    };
+    let mut store = Store::open(&home)?;
+    let cache = console_install::root(&home).join("downloads");
+    fs::create_dir_all(&cache)?;
+    for package in console_install::plan(&systems)? {
+        let name = package
+            .release_asset
+            .as_deref()
+            .unwrap_or_else(|| package.url.rsplit('/').next().unwrap());
+        let name = if package.id == "retroarch" {
+            "RetroArch-1.22.2.7z"
+        } else if package.id == "ppsspp-assets" {
+            "ppsspp-cdf563b85c42-source.zip"
+        } else {
+            name
+        };
+        let source = workspace.join("local/downloads").join(name);
+        let destination = cache.join(format!("{}.archive", package.id));
+        if source.is_file() && !destination.exists() {
+            fs::copy(source, destination)?;
+        }
+    }
+    println!("Isolated home: {}", home.display());
+    console_install::install(
+        &home,
+        &store.settings.firmware_dir,
+        &systems,
+        &ImportControl::default(),
+        |message| println!("{message}"),
+    )?;
+    store.commit_settings(console_install::configured(
+        &home,
+        &store.settings,
+        &systems,
+    )?)?;
+    for system in systems {
+        let profile = store
+            .settings
+            .profiles
+            .iter()
+            .find(|p| p.system == system)
+            .unwrap();
+        store.settings.readiness(profile)?;
+        println!("PASS: {system} files installed and selected");
+    }
+    assert!(store.library.games.is_empty());
+    assert!(
+        !home.join("remote-play").exists(),
+        "console setup must not install multiplayer"
+    );
+    println!("PASS: no games or multiplayer tools installed");
+    Ok(())
+}

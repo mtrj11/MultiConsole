@@ -147,6 +147,31 @@ pub(crate) fn scan_update(home: &Path, path: &Path) -> Result<()> {
     .scan(path)
 }
 
+/// Scan a staged, verified publisher package before publishing its directory.
+pub(crate) fn scan_package_tree(home: &Path, path: &Path, control: &ImportControl) -> Result<()> {
+    fn lock_files(path: &Path, locks: &mut Vec<fs::File>, control: &ImportControl) -> Result<()> {
+        control.check()?;
+        plain_ancestors(path)?;
+        if path.is_dir() {
+            for entry in fs::read_dir(path).map_err(|e| e.to_string())? {
+                lock_files(&entry.map_err(|e| e.to_string())?.path(), locks, control)?;
+            }
+        } else {
+            locks.push(locked_read(path)?);
+        }
+        Ok(())
+    }
+    let mut locks = Vec::new();
+    lock_files(path, &mut locks, control)?;
+    Defender {
+        home,
+        control,
+        timeout: Duration::from_secs(900),
+        log_folder: "update-scan-logs",
+    }
+    .scan(path)
+}
+
 /// Fail-closed scan of the exact downloaded bytes before an image decoder sees
 /// them. The private staged file is read-locked until the scan has completed.
 pub fn scan_thumbnail_bytes(home: &Path, bytes: &[u8], control: &ImportControl) -> Result<()> {
@@ -518,7 +543,7 @@ fn prepare_with_scanner(
     Ok(prepared)
 }
 
-fn safe_name(name: &str) -> Result<PathBuf> {
+pub(crate) fn safe_name(name: &str) -> Result<PathBuf> {
     // Windows rules on every platform, including ADS and Win32 name normalization.
     let normalized = name.replace('\\', "/");
     let trimmed = normalized.strip_suffix('/').unwrap_or(&normalized);

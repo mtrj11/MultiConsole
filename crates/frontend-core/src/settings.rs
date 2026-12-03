@@ -103,11 +103,13 @@ pub struct Settings {
     pub console_controls: crate::control_profiles::Controls,
     #[serde(default)]
     pub graphics: crate::GraphicsSettings,
-    #[serde(default = "artwork_default")]
+    #[serde(default = "default_true")]
     pub artwork_after_import: bool,
+    #[serde(default = "default_true")]
+    pub check_updates_on_startup: bool,
 }
 
-fn artwork_default() -> bool {
+fn default_true() -> bool {
     true
 }
 
@@ -128,6 +130,7 @@ impl Settings {
             console_controls: crate::control_profiles::Controls::default(),
             graphics: crate::GraphicsSettings::default(),
             artwork_after_import: true,
+            check_updates_on_startup: true,
             profiles: crate::core_presets()
                 .iter()
                 .map(|p| p.profile(local))
@@ -184,7 +187,7 @@ impl Settings {
             Backend::Libretro { core_path } => {
                 if !self.retroarch.is_file() {
                     return Err(
-                        "Choose the RetroArch executable in Settings, or run scripts/setup-consoles.ps1."
+                        "Open Consoles to install this emulator, or choose your RetroArch executable in Settings."
                             .into(),
                     );
                 }
@@ -197,7 +200,7 @@ impl Settings {
                         .iter()
                         .any(|path| !self.firmware_dir.join(path).is_file())
                 {
-                    return Err("PSP support files are missing. Open Emulators → PPSSPP → Setup guide, then install assets matching your core in the firmware/PPSSPP folder.".into());
+                    return Err("PSP support files are missing. Open Consoles and install PSP, or follow its setup guide to add matching assets.".into());
                 }
             }
             Backend::Standalone { executable, .. } => {
@@ -222,6 +225,12 @@ pub fn default_home() -> PathBuf {
             if ancestor.join("Cargo.toml").is_file()
                 && ancestor.join("crates/frontend-core").is_dir()
             {
+                // Running a development binary directly must not open the
+                // working library even when the wrapper environment is absent.
+                let development = ancestor.join("local/development-v1");
+                if cfg!(debug_assertions) || executable.starts_with(&development) {
+                    return development.join("data/frontend");
+                }
                 return ancestor.join("local/frontend");
             }
         }

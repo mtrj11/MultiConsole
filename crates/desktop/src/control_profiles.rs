@@ -130,55 +130,60 @@ impl Editor {
         let mut save = None;
         if self.draft.is_none() {
             ui.checkbox(&mut controls.enabled, "Use saved profiles for local play");
-            ui.small("Choose a profile and controller for each player.");
+            ui.small("Choose a saved layout and device for each player. Edit layout to change its buttons.");
             if matches!(system, "n64" | "gamecube") {
                 ui.small("N64 and GameCube online play supports one player per PC. Guest controls are set in Multiplayer.");
             }
-            ui.strong("Connected controllers");
-            match snapshot.as_ref() {
-                Some(state) if !state.pads.is_empty() => {
-                    for pad in &state.pads {
-                        ui.label(format!(
-                            "{} · {} · {}",
-                            pad.index + 1,
-                            pad.name,
+            egui::CollapsingHeader::new("Controller status and input test")
+                .id_salt((system, "device_test"))
+                .show(ui, |ui| match snapshot.as_ref() {
+                    Some(state) if !state.pads.is_empty() => {
+                        for pad in &state.pads {
+                            ui.label(format!(
+                                "{} · {} · {}",
+                                pad.index + 1,
+                                pad.name,
+                                if pad.mapped {
+                                    "Connected"
+                                } else {
+                                    "Unsupported gamepad mapping"
+                                }
+                            ));
                             if pad.mapped {
-                                "Connected"
-                            } else {
-                                "Unsupported gamepad mapping"
-                            }
-                        ));
-                        if pad.mapped {
-                            if pad.active.is_empty() {
-                                ui.small("Input test: press a button or move a stick.");
-                            } else {
-                                ui.colored_label(
-                                    egui::Color32::LIGHT_GREEN,
-                                    format!(
-                                        "Input received · {} control(s) active",
-                                        pad.active.len()
-                                    ),
-                                );
+                                if pad.active.is_empty() {
+                                    ui.small("Input test: press a button or move a stick.");
+                                } else {
+                                    ui.colored_label(
+                                        egui::Color32::LIGHT_GREEN,
+                                        format!(
+                                            "Input received · {} control(s) active",
+                                            pad.active.len()
+                                        ),
+                                    );
+                                }
                             }
                         }
+                        ui.small("Choose a saved profile or create a new one below.");
                     }
-                    ui.small("Choose a saved profile or create a new one below.");
-                }
-                Some(state) if state.error.is_none() => {
-                    ui.label("No controller connected.");
-                }
-                None => {
-                    ui.label("Looking for controllers…");
-                }
-                _ => {}
-            }
+                    Some(state) if state.error.is_none() => {
+                        ui.label("No controller connected.");
+                    }
+                    None => {
+                        ui.label("Looking for controllers…");
+                    }
+                    _ => {}
+                });
             ui.strong("Players on this PC");
             if matches!(system, "gb" | "gbc" | "gba") {
                 ui.small("One player per game. Link-cable multiplayer is not supported here.");
             } else if system == "psp" {
                 ui.small("One player per game. PSP wireless multiplayer is not connected to the launcher lobby.");
             }
-            console_options(ui, system, controls);
+            if system == "ps1" {
+                ui.collapsing("Controller type and Multitap", |ui| {
+                    console_options(ui, system, controls)
+                });
+            }
             for index in 0..control_profiles::max_players(system) {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(format!("Player {}", index + 1));
@@ -203,7 +208,10 @@ impl Editor {
                                 );
                             }
                         });
-                    if let Some(profile) = controls.profile(index) {
+                    if let Some(profile) = controls.profile(index).cloned() {
+                        if ui.small_button("Edit layout").clicked() {
+                            self.begin(profile.clone());
+                        }
                         if profile.device != Device::Keyboard {
                             let selected = snapshot.as_ref().and_then(|s| {
                                 s.pads
@@ -263,80 +271,81 @@ impl Editor {
                 .clicked()
                 .then_some(Save::Players);
             ui.separator();
-            ui.strong("Saved profiles");
-            if !controls.profiles.iter().any(|p| p.id == self.profile) {
-                self.profile = controls.profiles[0].id.clone();
-            }
-            ui.add_enabled_ui(self.draft.is_none(), |ui| {
-                egui::ComboBox::from_id_salt((system, "saved_profile"))
-                    .selected_text(
-                        controls
-                            .profiles
-                            .iter()
-                            .find(|p| p.id == self.profile)
-                            .map(|p| p.name.as_str())
-                            .unwrap_or("Choose profile"),
-                    )
-                    .show_ui(ui, |ui| {
-                        for profile in &controls.profiles {
-                            ui.selectable_value(
-                                &mut self.profile,
-                                profile.id.clone(),
-                                &profile.name,
-                            );
-                        }
-                    });
-                ui.horizontal_wrapped(|ui| {
-                    if ui.button("Edit profile").clicked() {
-                        self.begin(
+            ui.collapsing("Manage saved layouts", |ui| {
+                if !controls.profiles.iter().any(|p| p.id == self.profile) {
+                    self.profile = controls.profiles[0].id.clone();
+                }
+                ui.add_enabled_ui(self.draft.is_none(), |ui| {
+                    egui::ComboBox::from_id_salt((system, "saved_profile"))
+                        .selected_text(
                             controls
                                 .profiles
                                 .iter()
                                 .find(|p| p.id == self.profile)
-                                .unwrap()
-                                .clone(),
-                        );
-                    }
-                    if ui
-                        .add_enabled(
-                            controls.profiles.len() < 32,
-                            egui::Button::new("Duplicate profile"),
+                                .map(|p| p.name.as_str())
+                                .unwrap_or("Choose profile"),
                         )
-                        .clicked()
-                    {
-                        let mut profile = controls
-                            .profiles
-                            .iter()
-                            .find(|p| p.id == self.profile)
-                            .unwrap()
-                            .clone();
-                        profile.id = next_id(controls);
-                        profile.name =
-                            format!("{} copy", profile.name.chars().take(40).collect::<String>());
-                        self.begin(profile);
-                    }
-                    ui.menu_button("New profile", |ui| {
-                        for device in [Device::Keyboard, Device::Xbox, Device::PlayStation] {
-                            if ui
-                                .add_enabled(
-                                    controls.profiles.len() < 32,
-                                    egui::Button::new(device.label()),
-                                )
-                                .clicked()
-                            {
-                                let mut profile = Profile::preset(system, device, fallback);
-                                profile.id = next_id(controls);
-                                profile.name = "Controller 1".into();
-                                self.begin(profile);
-                                ui.close_menu();
+                        .show_ui(ui, |ui| {
+                            for profile in &controls.profiles {
+                                ui.selectable_value(
+                                    &mut self.profile,
+                                    profile.id.clone(),
+                                    &profile.name,
+                                );
                             }
+                        });
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("Edit profile").clicked() {
+                            self.begin(
+                                controls
+                                    .profiles
+                                    .iter()
+                                    .find(|p| p.id == self.profile)
+                                    .unwrap()
+                                    .clone(),
+                            );
                         }
+                        if ui
+                            .add_enabled(
+                                controls.profiles.len() < 32,
+                                egui::Button::new("Duplicate profile"),
+                            )
+                            .clicked()
+                        {
+                            let mut profile = controls
+                                .profiles
+                                .iter()
+                                .find(|p| p.id == self.profile)
+                                .unwrap()
+                                .clone();
+                            profile.id = next_id(controls);
+                            profile.name = format!(
+                                "{} copy",
+                                profile.name.chars().take(40).collect::<String>()
+                            );
+                            self.begin(profile);
+                        }
+                        ui.menu_button("New profile", |ui| {
+                            for device in [Device::Keyboard, Device::Xbox, Device::PlayStation] {
+                                if ui
+                                    .add_enabled(
+                                        controls.profiles.len() < 32,
+                                        egui::Button::new(device.label()),
+                                    )
+                                    .clicked()
+                                {
+                                    let mut profile = Profile::preset(system, device, fallback);
+                                    profile.id = next_id(controls);
+                                    profile.name = "Controller 1".into();
+                                    self.begin(profile);
+                                    ui.close_menu();
+                                }
+                            }
+                        });
                     });
                 });
+                ui.small("Layouts are saved per console.");
             });
-            ui.small(
-                "Profiles are saved per console. Duplicate a profile to create another layout.",
-            );
         }
         if let Some(mut draft) = self.draft.take() {
             let capture_at_frame_start = self.capturing;

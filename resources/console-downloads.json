@@ -1,0 +1,205 @@
+{
+  "release": "v1.0.0",
+  "packages": [
+    {
+      "id": "retroarch",
+      "url": "https://buildbot.libretro.com/stable/1.22.2/windows/x86_64/RetroArch.7z",
+      "sha256": "b2139b1d0f9d4526dc6b5ce23cbb3efdc766096fa6f2c3df016818b486ac6372",
+      "entry": "RetroArch-Win64/retroarch.exe"
+    },
+    {
+      "id": "mupen64plus_next",
+      "url": "",
+      "sha256": "67b00c046563a6942a832299474b7632f74d8fbcfa0fbbcc5a683625a1c4320d",
+      "entry": "mupen64plus_next_libretro.dll",
+      "release_asset": "mupen64plus_next_libretro.dll.zip"
+    },
+    {
+      "id": "mgba",
+      "url": "",
+      "sha256": "540aa202bb1fa6e422551a86415e0f5d8f8cc75386612e7276972f53e9461e2b",
+      "entry": "mgba_libretro.dll",
+      "release_asset": "mgba_libretro.dll.zip"
+    },
+    {
+      "id": "dolphin",
+      "url": "",
+      "sha256": "9a69fe13d0a9c14fa953860ad5a6a1a14975dd6e532a1c41f763b2608aa5bf24",
+      "entry": "dolphin_libretro.dll",
+      "release_asset": "dolphin_libretro.dll.zip"
+    },
+    {
+      "id": "mednafen_psx_hw",
+      "url": "",
+      "sha256": "f1548d051a4145bc19a2fd94041a14a3dfa6ab73ce98bfd9c80a990b8280ef59",
+      "entry": "mednafen_psx_hw_libretro.dll",
+      "release_asset": "mednafen_psx_hw_libretro.dll.zip"
+    },
+    {
+      "id": "ppsspp",
+      "url": "",
+      "sha256": "7fb38a2c4ed384e84714a7b0d52f64486b33cac8a5d087f7b3fb954c1531a181",
+      "entry": "ppsspp_libretro.dll",
+      "release_asset": "ppsspp_libretro.dll.zip"
+    },
+    {
+      "id": "dolphin-assets",
+      "url": "https://buildbot.libretro.com/assets/system/Dolphin.zip",
+      "sha256": "04211bd6f8600b8e3c29711d72fcdb57bbcbb53e86343ad4198dcf6b3b274180",
+      "entry": "dolphin-emu/Sys/GC/font_western.bin",
+      "firmware": "dolphin-emu"
+    },
+    {
+      "id": "ppsspp-assets",
+      "url": "https://github.com/libretro/ppsspp/archive/cdf563b85c42c275ec2835a0883f48d63a9c9406.zip",
+      "sha256": "01f2b4793f081e2a372d4cbb304827965170a1349cf22136be65baf8f5a231c2",
+      "entry": "ppsspp-old-cdf563b85c42c275ec2835a0883f48d63a9c9406/assets/ppge_atlas.zim",
+      "firmware": "PPSSPP",
+      "prefix": "ppsspp-old-cdf563b85c42c275ec2835a0883f48d63a9c9406/assets"
+    },
+    {
+      "id": "cemu",
+      "url": "https://github.com/cemu-project/Cemu/releases/download/v2.6/cemu-2.6-windows-x64.zip",
+      "sha256": "a6bcc2bc42a362d10213819948f3152fae7d47f70067f25939b51d3ddcfb0896",
+      "entry": "Cemu_2.6/Cemu.exe",
+      "portable": "Cemu_2.6/portable/.keep"
+    },
+    {
+      "id": "pcsx2",
+      "url": "https://github.com/PCSX2/pcsx2/releases/download/v2.8.2/pcsx2-v2.8.2-windows-x64-Qt.7z",
+      "sha256": "7dfc829ca1994cc1045ac49f05e39b6cf968b72e6a374c40e05c2a2b4ac200b4",
+      "entry": "pcsx2-qt.exe",
+      "portable": "portable.ini"
+    },
+    {
+      "id": "xemu",
+      "url": "https://github.com/xemu-project/xemu/releases/download/v0.8.139/xemu-0.8.139-windows-x86_64.zip",
+      "sha256": "fbb14dd7ea08120ca9ec99c955758786645af16a5058250553b3b7d7592e8701",
+      "entry": "xemu.exe",
+      "portable": "xemu.toml"
+    },
+    {
+      "id": "rpcs3",
+      "url": "https://github.com/RPCS3/rpcs3-binaries-win/releases/download/build-26c0f450b42c28a9fe745fdfe8ff4246543a36c5/rpcs3-v0.0.44-20683-26c0f450_win64_msvc.7z",
+      "sha256": "063b656739e9997bb2b7f6aaa61c2eaead9106d2542b09dfaaa091506872a14c",
+      "entry": "rpcs3.exe"
+    },
+    {
+      "id": "xenia",
+      "url": "https://github.com/xenia-canary/xenia-canary/releases/download/60622f4/xenia_canary_windows.7z",
+      "sha256": "545847cd235deeb317e945fd323fd377c6b7d0cc9d247474fbfd076f322dfbb9",
+      "entry": "xenia_canary.exe",
+      "portable": "portable.txt"
+    },
+    {
+      "id": "xbox-disk",
+      "url": "https://github.com/xemu-project/xemu-dashboard/releases/download/v20260516-0955/xbox_hdd.qcow2",
+      "sha256": "00d7df7a2bc235f8801764f00b7f40e194d1e392f7a9619d6b2396c89770f6dd",
+      "entry": "xbox_hdd.qcow2"
+    }
+  ],
+  "consoles": [
+    {
+      "system": "gb",
+      "components": [
+        "retroarch",
+        "mgba"
+      ],
+      "requirement": "No BIOS needed."
+    },
+    {
+      "system": "gbc",
+      "components": [
+        "retroarch",
+        "mgba"
+      ],
+      "requirement": "No BIOS needed."
+    },
+    {
+      "system": "gba",
+      "components": [
+        "retroarch",
+        "mgba"
+      ],
+      "requirement": "No BIOS needed."
+    },
+    {
+      "system": "n64",
+      "components": [
+        "retroarch",
+        "mupen64plus_next"
+      ],
+      "requirement": "No BIOS needed."
+    },
+    {
+      "system": "gamecube",
+      "components": [
+        "retroarch",
+        "dolphin",
+        "dolphin-assets"
+      ],
+      "requirement": "No BIOS needed."
+    },
+    {
+      "system": "wii",
+      "components": [
+        "retroarch",
+        "dolphin",
+        "dolphin-assets"
+      ],
+      "requirement": "No BIOS needed."
+    },
+    {
+      "system": "wiiu",
+      "components": [
+        "cemu"
+      ],
+      "requirement": "Encrypted games require your own keys. Set up a controller in Cemu."
+    },
+    {
+      "system": "ps1",
+      "components": [
+        "retroarch",
+        "mednafen_psx_hw"
+      ],
+      "requirement": "Import a PS1 BIOS for your game\u2019s region."
+    },
+    {
+      "system": "psp",
+      "components": [
+        "retroarch",
+        "ppsspp",
+        "ppsspp-assets"
+      ],
+      "requirement": "No BIOS needed."
+    },
+    {
+      "system": "ps2",
+      "components": [
+        "pcsx2"
+      ],
+      "requirement": "Import your PS2 BIOS in PCSX2 before playing."
+    },
+    {
+      "system": "xbox",
+      "components": [
+        "xemu"
+      ],
+      "requirement": "Add your MCPX boot ROM and flash BIOS in xemu. A starter hard disk is available separately."
+    },
+    {
+      "system": "ps3",
+      "components": [
+        "rpcs3"
+      ],
+      "requirement": "Install Sony\u2019s PS3 firmware in RPCS3 before playing."
+    },
+    {
+      "system": "xbox360",
+      "components": [
+        "xenia"
+      ],
+      "requirement": "Game compatibility varies. Check Xenia\u2019s compatibility list."
+    }
+  ]
+}

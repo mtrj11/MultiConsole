@@ -1,6 +1,7 @@
 //! Configuration, game library, and emulator process adapters. No GUI dependency.
 mod archive_import;
 mod console_detection;
+pub mod console_install;
 pub mod control_profiles;
 mod controllers;
 mod graphics;
@@ -34,7 +35,7 @@ pub use controllers::{KeyboardControls, WiiControls, WiiDevice, KEY_BUTTONS, STI
 pub use graphics::{GraphicsSettings, ResolutionPreset};
 pub use launch::{LaunchPlan, Session};
 pub use library::{import_paths, Collection, Game, ImportResult, Library};
-pub use presets::{core_presets, CorePreset};
+pub use presets::{core_presets, supported_system, CorePreset};
 pub use settings::{default_home, load_json, save_json, Backend, CoreProfile, Settings, Store};
 pub use thumbnail_scan_cache::ThumbnailScanCache;
 

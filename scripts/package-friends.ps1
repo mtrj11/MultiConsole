@@ -1,4 +1,4 @@
-param([Parameter(Mandatory=$true)][string]$Destination)
+param([Parameter(Mandatory=$true)][string]$Destination, [string]$BuildDirectory, [switch]$IncludeConsoleBundles)
 # A clean distribution, deliberately separate from the personal drive exporter.
 $ErrorActionPreference = 'Stop'
 $project = [IO.Path]::GetFullPath((Split-Path -Parent $PSScriptRoot)).TrimEnd('\')
@@ -11,6 +11,8 @@ while ($cursor) {
     if ($item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Linked package paths are not supported.' }
     $cursor = [IO.Path]::GetDirectoryName($cursor)
 }
+if (-not $BuildDirectory) { $BuildDirectory = Join-Path $project 'local/development-v1/target/release' }
+$BuildDirectory = [IO.Path]::GetFullPath($BuildDirectory)
 $utf8 = New-Object Text.UTF8Encoding($false)
 $platform = Get-ChildItem "$env:ProgramData\Microsoft\Windows Defender\Platform" -Directory -ErrorAction SilentlyContinue |
     Where-Object Name -Match '^\d' | Sort-Object { [version]($_.Name.Split('-')[0]) } -Descending | Select-Object -First 1
@@ -58,6 +60,8 @@ $inputs = @(
     @('local/frontend/remote-play/downloads/Moonlight.zip', '6f91d268b41ed5ca8066d9d7578dc403b8db190991ff48f00b1700465f8f7ebf', 'Moonlight'),
     @('local/game-only-runtime.zip', '3f6331d6209edf277ecfc30393089c3c39273efd40a5e467e366c656a86627e7', 'GameOnly')
 )
+# Starter packages contain no console or multiplayer runtime.
+if (-not $IncludeConsoleBundles) { $inputs = @() }
 # Verify every cached publisher archive before using it. Never copy installed
 # emulator directories, personal frontend data, games or network identities.
 foreach ($input in $inputs) {
@@ -85,12 +89,14 @@ foreach ($input in $inputs) {
         if ($LASTEXITCODE -ne 0) { throw "Archive extraction failed: $($input[0])" }
     }
 }
+if ($IncludeConsoleBundles) {
 $cemuSource = [IO.Path]::GetFullPath((Join-Path $destination 'local/runtime/Cemu_2.6'))
 $cemuTarget = [IO.Path]::GetFullPath((Join-Path $destination 'local/runtime/cemu'))
 if (-not $cemuSource.StartsWith($destination+'\') -or -not $cemuTarget.StartsWith($destination+'\')) { throw 'Cemu destination escaped package.' }
 Move-Item -LiteralPath $cemuSource -Destination $cemuTarget
 New-Folder (Join-Path $cemuTarget 'portable')
 [IO.File]::WriteAllText((Join-Path $cemuTarget 'portable/.keep'), '', $utf8)
+}
 New-Folder (Join-Path $destination 'local/runtime/7zip')
 foreach ($spec in @(@('7z.exe','dc0493429fe28136fcb177a0e77c9875cbb3b0bff5f2f8eeba4df302e98cef76'),@('7z.dll','500db9eb17f3c21b729ba41dd02ecfe1823da05028c7e4ba129084cc74cc364e'))) {
     $file = Join-Path $project ('local/runtime/7zip/' + $spec[0])
@@ -98,9 +104,9 @@ foreach ($spec in @(@('7z.exe','dc0493429fe28136fcb177a0e77c9875cbb3b0bff5f2f8ee
     Copy-Item -LiteralPath $file -Destination (Join-Path $destination ('local/runtime/7zip/' + $spec[0]))
 }
 foreach ($name in @('License.txt','History.txt')) { Copy-Item -LiteralPath (Join-Path $project ('local/runtime/7zip/' + $name)) -Destination (Join-Path $destination ('local/runtime/7zip/' + $name)) }
-foreach ($name in @('Setup.exe','Launch.exe')) { Copy-Item -LiteralPath (Join-Path $project 'target/release/multiconsole-setup.exe') -Destination (Join-Path $destination $name) }
-Copy-Item -LiteralPath (Join-Path $project 'target/release/multiconsole-desktop.exe') -Destination $destination
-Copy-Item -LiteralPath (Join-Path $project 'local/game-only-runtime.zip') -Destination $destination
+foreach ($name in @('Setup.exe','Launch.exe')) { Copy-Item -LiteralPath (Join-Path $BuildDirectory 'multiconsole-setup.exe') -Destination (Join-Path $destination $name) }
+Copy-Item -LiteralPath (Join-Path $BuildDirectory 'multiconsole-desktop.exe') -Destination $destination
+if ($IncludeConsoleBundles) { Copy-Item -LiteralPath (Join-Path $project 'local/game-only-runtime.zip') -Destination $destination }
 Copy-Item -LiteralPath (Join-Path $project 'docs/FRIENDS-START.txt') -Destination (Join-Path $destination 'START HERE.txt')
 Copy-Item -LiteralPath (Join-Path $project 'LICENSE') -Destination $destination
 # Use a synthetic root; Setup rebases it before the first launch.
@@ -116,7 +122,8 @@ foreach ($preset in (Get-Content -LiteralPath (Join-Path $project 'resources/cor
 }
 Write-Json (Join-Path $destination 'local/frontend/settings.json') ([ordered]@{version=1;retroarch=($template+'\local\runtime\RetroArch-Win64\retroarch.exe');firmware_dir=($template+'\local\frontend\firmware');fullscreen=$false;profiles=$profiles})
 Write-Json (Join-Path $destination 'local/frontend/library.json') ([ordered]@{version=1;games=@()})
-[IO.File]::WriteAllText((Join-Path $destination 'local/frontend/remote-play/installed.txt'),'2026.914.233613/6.2.0',$utf8)
+if ($IncludeConsoleBundles) { [IO.File]::WriteAllText((Join-Path $destination 'local/frontend/remote-play/installed.txt'),'2026.914.233613/6.2.0',$utf8) }
+Write-Json (Join-Path $destination 'package-components.json') ([ordered]@{starter=(-not $IncludeConsoleBundles);consoles=@();multiplayer=[bool]$IncludeConsoleBundles})
 foreach ($dir in @('crates','scripts','resources','native')) { Copy-CleanTree (Join-Path $project $dir) (Join-Path $destination ('Source/'+$dir)) }
 foreach ($name in @('Cargo.toml','Cargo.lock','README.md','LICENSE')) { Copy-Item -LiteralPath (Join-Path $project $name) -Destination (Join-Path $destination 'Source') }
 Copy-CleanTree (Join-Path $project 'docs') (Join-Path $destination 'Source/docs')
@@ -125,6 +132,7 @@ Write-Json (Join-Path $destination 'PACKAGE-INPUTS.json') @($inputs | ForEach-Ob
 # modifications. Only tracked files enter; .git, build output and private state do not.
 $archiveTool=Join-Path $destination 'local/runtime/7zip/7z.exe'
 Assert-Clean (Split-Path -Parent $archiveTool)
+if ($IncludeConsoleBundles) {
 foreach ($repo in @('sunshine-game-only-source','retroarch-game-only-source','dolphin-nunchuk-source','friend-sources/mupen-source','friend-sources/mgba-source','friend-sources/cemu-source','friend-sources/moonlight-source')) {
     $source = Join-Path $project ('local/'+$repo)
     $archiveName = Split-Path -Leaf $source
@@ -149,6 +157,7 @@ foreach ($repo in @('sunshine-game-only-source','retroarch-game-only-source','do
     } finally { Pop-Location }
     if(-not [IO.Path]::GetFullPath($temporaryArchive).StartsWith($destination+'\') -or -not [IO.Path]::GetFullPath($sourceArchive).StartsWith($destination+'\')){throw 'Source archive path escaped package.'}
     Move-Item -LiteralPath $temporaryArchive -Destination $sourceArchive -Force
+}
 }
 Copy-Item -LiteralPath (Join-Path $project 'docs/RELEASE-SOURCES.md') -Destination (Join-Path $destination 'Source')
 $sevenSource=Join-Path $project 'local/friend-sources/7z2606-src.tar.xz'

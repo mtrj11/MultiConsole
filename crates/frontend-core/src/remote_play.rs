@@ -477,13 +477,21 @@ pub fn verify_wii_input(home: &Path) -> Result<()> {
     Ok(())
 }
 pub fn installed(home: &Path) -> bool {
+    client_installed(home) && game_only_installed(home)
+}
+
+/// Joining receives video/audio and sends input; it never loads a console core.
+pub fn client_installed(home: &Path) -> bool {
     let root = runtime_root(home);
-    fs::read_to_string(root.join("installed.txt"))
+    let current = fs::read_to_string(root.join("client-installed.txt"))
         .ok()
         .as_deref()
-        == Some("2026.914.233613/6.2.0")
-        && root.join("Sunshine/Sunshine/sunshine.exe").is_file()
-        && root.join("Moonlight/Moonlight.exe").is_file()
+        == Some("6.2.0");
+    let legacy = fs::read_to_string(root.join("installed.txt"))
+        .ok()
+        .as_deref()
+        == Some("2026.914.233613/6.2.0");
+    (current || legacy) && root.join("Moonlight/Moonlight.exe").is_file()
 }
 
 pub(crate) fn hidden(command: &mut Command) {
@@ -541,17 +549,32 @@ impl Drop for Process {
 }
 
 pub fn setup(home: &Path, firewall: bool) -> Result<Process> {
+    setup_components(home, firewall, false)
+}
+
+pub fn setup_client(home: &Path) -> Result<Process> {
+    setup_components(home, false, true)
+}
+
+pub fn prepare_wii_connection_tools(home: &Path) -> Result<()> {
+    crate::wii_helper::prepare(home).map(|_| ())
+}
+
+fn setup_components(home: &Path, firewall: bool, guest_only: bool) -> Result<Process> {
     let root = runtime_root(home);
     fs::create_dir_all(&root).map_err(|e| e.to_string())?;
     let script = root.join("setup-remote-play.ps1");
     fs::write(&script, SETUP_SCRIPT).map_err(|e| e.to_string())?;
     let mut cmd = Command::new("powershell.exe");
+    cmd.env_remove("PSModulePath");
     cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
         .arg(crate::launch::native_path(&script))
         .arg("-RuntimeRoot")
         .arg(crate::launch::native_path(&root));
     if firewall {
         cmd.arg("-Firewall");
+    } else if guest_only {
+        cmd.arg("-GuestOnly");
     } else if let Ok(executable) = std::env::current_exe() {
         if let Some(parent) = executable.parent() {
             cmd.arg("-GameOnlyArchive")
@@ -560,6 +583,10 @@ pub fn setup(home: &Path, firewall: bool) -> Result<Process> {
                 ))
                 .arg("-GameOnlyHash")
                 .arg(include_str!("../../../resources/game-only-package.sha256").trim());
+        }
+        if let Some(helper) = crate::updates::helper(home) {
+            cmd.arg("-GithubHelper")
+                .arg(crate::launch::native_path(&helper));
         }
     }
     Process::spawn(
@@ -919,8 +946,8 @@ pub fn prepare_client(home: &Path, address: &str) -> Result<()> {
 
 pub fn client(home: &Path, address: &str, pin: Option<&str>, hd: bool) -> Result<Process> {
     let ip = peer_address(address)?;
-    if !installed(home) {
-        return Err("Install the streaming tools first.".into());
+    if !client_installed(home) {
+        return Err("Install join tools first. No console download is needed.".into());
     }
     let root = runtime_root(home);
     // Portable settings (certificates/pairings) belong to this library, not a
@@ -1005,6 +1032,32 @@ mod tests {
         assert!(super::validate_host_build(22631).is_ok());
     }
     use super::*;
+    #[test]
+    fn guest_requires_no_emulator_library_firmware_or_host() {
+        let home = tempfile::tempdir().unwrap();
+        let root = runtime_root(home.path());
+        fs::create_dir_all(root.join("Moonlight")).unwrap();
+        fs::write(root.join("Moonlight/Moonlight.exe"), b"fixture").unwrap();
+        assert!(!client_installed(home.path()));
+        fs::write(root.join("client-installed.txt"), "6.2.0").unwrap();
+        assert!(client_installed(home.path()));
+        assert!(!installed(home.path()));
+        assert!(verify_game_only(home.path()).is_err());
+        assert!(!home.path().join("library.json").exists());
+        assert!(!home.path().join("firmware").exists());
+        assert!(!root.join("GameOnly").exists());
+        fs::remove_file(root.join("client-installed.txt")).unwrap();
+        fs::write(root.join("installed.txt"), "2026.914.233613/6.2.0").unwrap();
+        assert!(
+            client_installed(home.path()),
+            "existing installs still join"
+        );
+        fs::remove_file(root.join("Moonlight/Moonlight.exe")).unwrap();
+        assert!(
+            !client_installed(home.path()),
+            "receipt alone is insufficient"
+        );
+    }
     #[test]
     fn keyboard_players_are_disjoint_and_complete() {
         let defaults = KeyboardControls::default();

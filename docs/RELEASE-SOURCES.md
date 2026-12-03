@@ -6,6 +6,12 @@ licenses. Keep this directory with the binaries when sharing the package.
 manifest records every distributed file. No game images, console keys, private
 pairing state or user library are part of this release.
 
+## Starter package and optional components
+
+The starter contains MultiConsole, the Wii input helper, and the portable 7-Zip utility. Their sources and licenses are under `Source`. Emulators and game streaming tools are optional downloads; they are not included in the starter ZIP. `package-components.json` identifies whether a package is a starter or includes console bundles.
+
+The inventory below identifies matching sources for optional binary components as well. Source ZIPs for those components are supplied with their release downloads or a full bundle, rather than embedded in every starter. Keep the matching source archives and notices when redistributing those binaries.
+
 ## Source inventory
 
 | Program | Matching source |
@@ -18,7 +24,7 @@ pairing state or user library are part of this release.
 | RetroArch 1.22.2 | `retroarch-game-only-source.zip`; libretro/RetroArch `69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576`, with retained modifications |
 | Sunshine 2026.914.233613 | `sunshine-game-only-source.zip`; SunshineStream/Sunshine `63d35f702ee9e362e43263742981836ec0710384`, with retained modifications and submodules |
 | Dolphin libretro | `dolphin-nunchuk-source.zip`; libretro/dolphin `e0f0bfec5003270c6252a51d1eae6e6bbec6c3ed`, with online input modifications and submodules |
-| Wii input helper | `native/wii-input`; WiiUse `e769bd73860a4f941bd110ebae5a790f968b71e3`, with retained modifications |
+| Wii input helper | `native/wii-input`, including nlohmann/json 3.11.3 under `third-party` (MIT); WiiUse `e769bd73860a4f941bd110ebae5a790f968b71e3`, with retained modifications |
 | 7-Zip 26.06 | `7z2606-src.tar.xz`; official ip7z/7zip release; SHA256 `a4e374c8f864f51df48c2cfd0e1413ec3b2ea030deae852d6a655402ebb61ac4` |
 
 The short Mupen and mGBA revisions above are also embedded in the shipped DLLs.
@@ -50,7 +56,8 @@ These are developer instructions; users do not need a compiler.
    `MULTICONSOLE_REUSE_WEB_ASSETS=ON` only when reusing the identical release's
    already built assets.
 3. Run `scripts/build-game-retroarch.sh` and `scripts/build-wii-input.sh` in
-   UCRT64. The Wii helper uses the JSON headers fetched by Sunshine's CMake build.
+   UCRT64. The Wii helper uses its included nlohmann/json header and can be built
+   independently of Sunshine. It does not require a downloaded emulator source tree.
 4. For the online Dolphin DLL, use LLVM-MinGW
    `20261117-ucrt-x86_64` under `.tools`, and `scripts/build-wii-dolphin.ps1`.
    The original pinned Git revision can be fetched from libretro/dolphin if a

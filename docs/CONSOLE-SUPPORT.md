@@ -5,8 +5,8 @@ Choose **Controls → Console** for mappings. Saved launcher profiles work with 
 | Console | Emulator | Controller setup | Local multiplayer | Launcher online lobby |
 | --- | --- | --- | --- | --- |
 | Game Boy / Color / Advance | mGBA | Named launcher profiles and guided mapping | One controller; link cable not integrated | No |
-| Nintendo 64 / GameCube | Existing bundled cores | Named launcher profiles and guided mapping | Up to four, game dependent | Existing support |
-| Wii | Existing Dolphin core | Existing Wii setup | Existing four-slot setup | Existing motion/pointing support; hardware validation still pending |
+| Nintendo 64 / GameCube | Mupen64Plus-Next / Dolphin | Named launcher profiles and guided mapping | Up to four, game dependent | N64 / GameCube game streaming |
+| Wii | Dolphin | Wii Remote setup | Up to four players | Motion/pointing streaming; hardware validation still pending |
 | Wii U | Cemu | Native Input settings and named profiles | Game dependent; choose the required emulated controller | No |
 | PlayStation | Beetle PSX HW | Named launcher profiles; Digital or DualShock | Two by default; up to four with Port 1 Multitap in supported games | No |
 | PSP | PPSSPP | Named launcher profiles and guided mapping | One controller; ad-hoc not integrated | No |
@@ -14,8 +14,6 @@ Choose **Controls → Console** for mappings. Saved launcher profiles work with 
 | Original Xbox | xemu | Native Input settings, keyboard or gamepads | Up to four, game dependent | No |
 | Xbox 360 | Xenia Canary | Native input backend/configuration; build dependent | Game and emulator dependent | No |
 | PlayStation 3 | RPCS3 | Native Pads setup and profiles | Game dependent | No |
-| PlayStation 4 / 5 | Existing experimental manual integrations | Emulator configuration | Not verified here | No |
-| PS Vita / Xbox One / Xbox Series | Not integrated | Unavailable in the launcher | Unavailable in the launcher | No |
 
 The native setup panels open the configured emulator without a game and use the same working directory as normal launches. Close the setup window before playing. The launcher tracks windows it opens and blocks duplicate setup processes and game launches while one is still running. It does not overwrite native emulator controller profiles.
 
@@ -33,10 +31,19 @@ The launcher does not yet have a PS1 per-game player-count database. Choose the 
 
 ## Installation and required files
 
-- The development checkout already contains mGBA, Beetle PSX HW and PPSSPP cores. PS1's installed build needs the appropriate user-supplied BIOS described in Emulators → Setup guide. PS2 needs a user-supplied BIOS. xemu needs MCPX, flash BIOS and an Xbox HDD image; games must be compatible XISO images.
-- `scripts/setup-expanded-consoles.ps1` installs pinned portable xemu 0.8.139 and PCSX2 2.8.2. Downloads are SHA256 checked and Defender scanned before extraction; extracted files are scanned again. Existing installations are preserved. Native controller setup remains in those emulators for this iteration.
-- `scripts/setup-psp-assets.ps1` installs assets from source revision `cdf563b85c42c275ec2835a0883f48d63a9c9406`, matching the pinned installed PPSSPP core. It refuses a different core hash or an existing asset directory. The launcher reports missing PSP support files before launching.
-- No games, console BIOS, keys or HDD images are downloaded. The v0.1.4 release updates the launcher; it does not bundle the optional PS1, PSP, PS2 or Xbox runtimes. The v0.1.3 Windows ZIP supplies the base installation and mGBA. A future expanded distribution must include pinned binaries, matching sources/licenses, package validation and installer checks before publication.
+Open **Consoles**, select the consoles you want, then choose **Install selected**. Downloads are checksum-verified and Defender-scanned before extraction. Extracted files are scanned before they become available. Shared components are installed once. Nothing downloads just by opening this page.
+
+- N64, Game Boy/Color/Advance, GameCube and Wii include their emulator support files.
+- PlayStation and PlayStation 2 require a BIOS from your console. xemu requires your MCPX and flash BIOS; **Download starter disk** supplies the official free dashboard/HDD image without replacing an existing disk.
+- PlayStation 3 needs Sony's official system software. Use the firmware link in Consoles, then install it through RPCS3.
+- Wii U encrypted images require your matching keys. PSP includes the support assets for the pinned core.
+- No games, console BIOS or decryption keys are downloaded.
+
+The table lists available launch integrations, not a claim that every game works. PS2, PS3, Wii U, Xbox and Xbox 360 use the emulator's own controller setup; launcher mapping profiles do not apply to those integrations yet.
+
+Unsupported placeholder consoles are no longer offered in setup or controller menus. Older custom emulator profiles remain readable and existing games remain in the library, under **Custom games** when filtering by console.
+
+Joining a friend installs only the streaming client. Guests do not need the console emulator, games, firmware or BIOS. Hosting installs the game-streaming runtime separately.
 
 Remote play can connect different app releases when their streaming features match. See [Remote compatibility](REMOTE-COMPATIBILITY.md). Online support remains N64, GameCube and Wii.
 

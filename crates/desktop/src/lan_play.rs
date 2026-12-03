@@ -22,6 +22,7 @@ enum Event {
     RoomPrepared(frontend_core::wii_stream::Room),
     RoomLeft,
     WiiConnected(frontend_core::wii_stream::Provider),
+    WiiToolsReady,
     Hosted(Host),
     Requests(Vec<Pairing>),
     Approved,
@@ -341,6 +342,10 @@ impl LanPlay {
                         Ok(Event::RoomLeft) => {
                             self.status =
                                 "You left the lobby. Your player slots are available again.".into();
+                            self.error = false;
+                        }
+                        Ok(Event::WiiToolsReady) => {
+                            self.status = "Wii connection tools verified.".into();
                             self.error = false;
                         }
                         Ok(Event::WiiConnected(provider)) => {
@@ -913,43 +918,59 @@ impl LanPlay {
         let previous_network = (self.internet, self.address.clone());
         let mut action = None;
         ui.add_space(8.0);
-        let installed = remote_play::installed(&store.home);
-        egui::CollapsingHeader::new(if installed {
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.join_tab, false, "Host game");
+            ui.selectable_value(&mut self.join_tab, true, "Join game");
+        });
+        let installed = remote_play::client_installed(&store.home);
+        let tools_ready = if self.join_tab {
+            installed
+        } else {
+            remote_play::installed(&store.home)
+        };
+        egui::CollapsingHeader::new(if tools_ready {
             "Setup and troubleshooting"
         } else {
-            "Install multiplayer tools"
+            if self.join_tab { "Install join tools" } else { "Install hosting tools" }
         })
-        .id_salt("multiplayer_setup")
-        .default_open(!installed)
+        .id_salt(("multiplayer_setup", self.join_tab))
+        .default_open(!tools_ready)
         .show(ui, |ui| {
-            ui.label("Installs the multiplayer tools after verification and a Defender scan.");
+            ui.label("Joining needs only join tools. Hosting also needs the selected console and hosting tools.");
             if self.wii_connected() {
                 ui.small("Disconnect Wii Remotes before repairing tools.");
             }
-            if ui
+            if self.join_tab && ui
                 .add_enabled(
                     !self.busy() && !game_running && !self.wii_connected(),
                     egui::Button::new(if installed {
-                        "Repair multiplayer tools"
+                        "Repair join tools"
                     } else {
-                        "Install multiplayer tools"
+                        "Install join tools"
                     }),
                 )
                 .clicked()
             {
-                match remote_play::setup(&store.home, false) {
+                match remote_play::setup_client(&store.home) {
                     Ok(p) => {
                         self.setup = Some(p);
-                        self.status = "Installing multiplayer tools…".into();
+                        self.status = "Installing join tools…".into();
                         self.error = false;
                     }
                     Err(e) => self.feedback(Err(e), ""),
                 }
             }
-            if !self.internet
+            if !self.join_tab && ui.add_enabled(!self.busy() && !game_running && !self.wii_connected(),
+                egui::Button::new(if remote_play::game_only_installed(&store.home) { "Repair hosting tools" } else { "Install hosting tools" })).clicked() {
+                match remote_play::setup(&store.home, false) {
+                    Ok(p) => { self.setup = Some(p); self.status = "Installing hosting tools…".into(); self.error = false; }
+                    Err(e) => self.feedback(Err(e), ""),
+                }
+            }
+            if !self.join_tab && !self.internet
                 && ui
                     .add_enabled(
-                        installed && !self.busy() && !game_running,
+                        remote_play::installed(&store.home) && !self.busy() && !game_running,
                         egui::Button::new("Enable LAN hosting…"),
                     )
                     .clicked()
@@ -965,7 +986,7 @@ impl LanPlay {
                     Err(e) => self.feedback(Err(e), ""),
                 }
             }
-            if !self.internet {
+            if !self.join_tab && !self.internet {
                 ui.label(
                     "Set your home network to Private in Windows before enabling LAN hosting.",
                 );
@@ -987,12 +1008,9 @@ impl LanPlay {
             });
         });
         ui.separator();
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.join_tab, false, "Host game");
-            ui.selectable_value(&mut self.join_tab, true, "Join game");
-        });
+
         ui.label(if self.join_tab {
-            "Enter the host's address, pair once, then join their game or Wii lobby."
+            "Enter the host's address, pair once, then join. Only the host needs the console and game."
         } else {
             "Choose a game and player slots, then start hosting. Friends join from their own PCs."
         });
@@ -1324,7 +1342,7 @@ impl LanPlay {
                 if !remote_play::game_only_installed(&store.home) {
                     ui.colored_label(
                         egui::Color32::YELLOW,
-                        "Install multiplayer tools to enable hosting.",
+                        "Install hosting tools above to host a game.",
                     );
                 }
                 if game_running && !self.hosting() && self.worker.is_none() {
@@ -1411,7 +1429,7 @@ impl LanPlay {
             if !installed {
                 ui.colored_label(
                     egui::Color32::YELLOW,
-                    "Install multiplayer tools in Setup and troubleshooting to join.",
+                    "Install join tools above. No console or game download is needed.",
                 );
             } else if game_running && !self.busy() {
                 ui.small("Close your running game before joining.");
@@ -1610,18 +1628,14 @@ impl LanPlay {
         self.wii_provider = None;
     }
 
-    pub fn install_wii_tools(&mut self, home: &Path) {
+    pub fn install_wii_tools(&mut self, home: &Path, ctx: &egui::Context) {
         if self.busy() || self.wii_connected() {
             return;
         }
-        match remote_play::setup(home, false) {
-            Ok(process) => {
-                self.setup = Some(process);
-                self.status = "Installing Wii connection tools…".into();
-                self.error = false;
-            }
-            Err(error) => self.feedback(Err(error), ""),
-        }
+        let home = home.to_owned();
+        self.work(ctx, move || {
+            remote_play::prepare_wii_connection_tools(&home).map(|_| Event::WiiToolsReady)
+        });
     }
 
     fn room_editor(&mut self, ui: &mut egui::Ui, game_running: bool) {
@@ -2306,7 +2320,7 @@ impl LanPlay {
                     if ui.add_enabled(available,egui::Button::new("Select host")).clicked() {
                         self.join_tab=true; self.address=peer.unwrap().ip.to_string(); self.connection=None;
                     }
-                    if ui.add_enabled(available && remote_play::installed(&store.home),egui::Button::new("Join N64 / GameCube")).on_hover_text("For Wii, select this host and choose Join Wii lobby. Pair with a new host first.").clicked() {
+                    if ui.add_enabled(available && remote_play::client_installed(&store.home),egui::Button::new("Join N64 / GameCube")).on_hover_text("For Wii, select this host and choose Join Wii lobby. Pair with a new host first.").clicked() {
                         self.join_tab=true; self.address=peer.unwrap().ip.to_string(); self.connection=None;
                         self.begin_join(ui.ctx(),&store.home);
                     }
@@ -2561,7 +2575,7 @@ mod tests {
         assert!(page.wii_connected(), "{}", page.status);
         page.finish_guest_view(true);
         assert!(page.wii_connected(), "pairing must not disconnect remotes");
-        page.install_wii_tools(&home);
+        page.install_wii_tools(&home, &ctx);
         assert!(
             page.setup.is_none(),
             "repair must not overwrite active helper"

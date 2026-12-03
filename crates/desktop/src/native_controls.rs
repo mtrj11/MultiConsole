@@ -20,7 +20,7 @@ impl Manager {
                     self.error = if status.success() {
                         None
                     } else {
-                        Some(format!("The emulator setup exited with {status}. Check its required files in Emulators and try again."))
+                        Some(format!("The emulator setup exited with {status}. Check its required files in Consoles and try again."))
                     };
                 }
                 Ok(None) => {}
@@ -46,19 +46,7 @@ impl Manager {
 }
 
 pub fn has_setup(system: &str) -> bool {
-    matches!(
-        system,
-        "wiiu"
-            | "ps2"
-            | "ps3"
-            | "ps4"
-            | "ps5"
-            | "vita"
-            | "xbox"
-            | "xbox360"
-            | "xboxone"
-            | "xboxseries"
-    )
+    matches!(system, "wiiu" | "ps2" | "ps3" | "xbox" | "xbox360")
 }
 
 pub fn local_multiplayer(profile: &CoreProfile) -> bool {
@@ -76,25 +64,12 @@ pub fn show(
     running: bool,
     manager: &mut Manager,
 ) {
-    if matches!(system, "vita" | "xboxone" | "xboxseries") {
-        ui.heading(frontend_core::system_name(system));
-        ui.label("Not integrated in MultiConsole yet. Controller mapping and multiplayer are unavailable here.");
-        if system == "vita" {
-            ui.hyperlink_to(
-                "Vita3K setup and compatibility",
-                "https://vita3k.org/quickstart",
-            );
-        }
-        return;
-    }
     let (name, steps, limit, url) = match system {
         "wiiu" => ("Cemu", "Open Input settings. Choose a controller slot, select the emulated Wii U controller the game needs, then choose your keyboard or gamepad and map its buttons. Save a named profile for each player.", "Local multiplayer depends on the game. Assign each player a separate controller; some games require the Wii U GamePad.", "https://wiki.cemu.info/wiki/Installation_guide"),
         "ps2" => ("PCSX2", "Open Settings → Controllers. Enable SDL, choose a controller port, then use Automatic Mapping or click a button to bind it. Save a named input profile for reuse.", "Two controller ports by default. Enable Multitap only for games that support it; our multiplayer view covers up to four players.", "https://pcsx2.net/docs/configuration/controllers/"),
         "ps3" => ("RPCS3", "Open Pads. Choose a player, select the Keyboard, XInput, DualShock 4 or DualSense handler for your device, then map buttons and save the profile. Repeat for each player.", "Local multiplayer depends on the game. Assign a different device to each player.", "https://rpcs3.net/quickstart"),
         "xbox" => ("xemu", "Open Input. Assign a keyboard or gamepad to each port, then adjust its bindings. Xbox and supported PlayStation controllers can both be used.", "Up to four controllers in games with local multiplayer. Black and White are separate Xbox buttons; check those mappings too.", "https://xemu.app/docs/controller/"),
         "xbox360" => ("Xenia", "Use Xbox/XInput controllers, or the input backend supported by your Xenia build. Controller remapping and keyboard support depend on that build; launcher profiles do not apply here.", "Up to four players where the game and emulator support local multiplayer. PlayStation controllers may need a compatible input backend.", "https://github.com/xenia-canary/xenia-canary"),
-        "ps4" => ("shadPS4", "Set up controllers in the matching shadPS4 launcher or input configuration. This experimental integration launches games only; it does not edit controller settings.", "Compatibility varies by title. Multiplayer has not been verified in this launcher.", "https://github.com/shadps4-emu/shadPS4"),
-        "ps5" => ("KytyPS5", "Experimental manual setup only. Configure input in the emulator; launcher control profiles do not apply.", "No PS5 games or multiplayer have been verified in MultiConsole. Check the emulator's compatibility list before setting up a game.", "https://github.com/KytyPS5/KytyPS5"),
         _ => return,
     };
     ui.heading(format!("{name} controller setup"));
@@ -116,7 +91,7 @@ pub fn show(
             .filter(|p| p.system == system && matches!(p.backend, Backend::Standalone { .. }))
             .collect();
         if matches.is_empty() {
-            ui.label("Add this emulator from Emulators first.");
+            ui.label("Add this emulator from Consoles first.");
         }
         for profile in matches {
             let Backend::Standalone { executable, .. } = &profile.backend else {
@@ -129,7 +104,7 @@ pub fn show(
                     egui::Button::new(format!("Open {}", profile.name)),
                 )
                 .on_disabled_hover_text(
-                    "Close the running game and check the executable in Emulators.",
+                    "Close the running game and check the executable in Consoles.",
                 )
                 .clicked()
             {
@@ -145,7 +120,7 @@ pub fn show(
                 });
             }
             if !executable.is_file() {
-                ui.label("Not installed. Install the emulator, then choose its executable in Emulators → Edit emulator.");
+                ui.label("Not installed. Install the emulator, then choose its executable in Consoles → Edit emulator.");
             }
             if let Some(status) = ui
                 .data(|d| d.get_temp::<String>(id))
@@ -163,7 +138,7 @@ fn settings_command(profile: &CoreProfile) -> frontend_core::Result<std::process
         return Err("This emulator does not have a separate settings window.".into());
     };
     if !executable.is_file() {
-        return Err("Emulator executable not found. Choose it in Emulators.".into());
+        return Err("Emulator executable not found. Choose it in Consoles.".into());
     }
     let executable = std::fs::canonicalize(executable).map_err(|e| e.to_string())?;
     let mut command = std::process::Command::new(&executable);
