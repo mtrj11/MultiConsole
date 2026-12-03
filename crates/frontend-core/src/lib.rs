@@ -23,8 +23,8 @@ pub mod wii_input;
 pub mod wii_stream;
 
 pub use archive_import::{
-    prepare_zip_import, prepare_zip_import_controlled, scan_thumbnail_bytes, ImportControl,
-    PreparedZipImport,
+    prepare_game_files, prepare_zip_import, prepare_zip_import_controlled, scan_thumbnail_bytes,
+    ImportControl, PreparedZipImport,
 };
 pub use archive_import::{
     prepare_zip_import as prepare_archive_import,

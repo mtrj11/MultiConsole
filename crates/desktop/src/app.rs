@@ -113,6 +113,7 @@ pub struct App {
     search: String,
     selected: Option<String>,
     import_profile: String,
+    archive_profile: Option<String>,
     import_open: bool,
     importing: Option<mpsc::Receiver<frontend_core::Result<ImportWork>>>,
     import_progress: Arc<Mutex<String>>,
@@ -248,6 +249,7 @@ impl App {
             search: String::new(),
             selected: None,
             import_profile,
+            archive_profile: None,
             import_open: false,
             importing: None,
             import_progress: Arc::new(Mutex::new(String::new())),
@@ -416,7 +418,7 @@ impl App {
     fn import_archives(&mut self, paths: Vec<PathBuf>, ctx: &egui::Context) {
         if self.importing.is_some() {
             self.notice = Some((
-                "An import is already running. Drop these archives again after it finishes.".into(),
+                "An import is already running. Drop these files again when it finishes.".into(),
                 true,
             ));
             return;
@@ -426,19 +428,25 @@ impl App {
         };
         let home = store.home.clone();
         let profiles = store.settings.profiles.clone();
+        let selected = self
+            .archive_profile
+            .as_ref()
+            .and_then(|id| profiles.iter().find(|p| &p.id == id))
+            .cloned();
         let progress = Arc::clone(&self.import_progress);
         self.import_control = frontend_core::ImportControl::default();
         let control = self.import_control.clone();
         if let Ok(mut text) = progress.lock() {
-            *text = "Preparing scanned archive import…".into();
+            *text = "Preparing game import…".into();
         }
         let (sender, receiver) = mpsc::channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let result = frontend_core::prepare_archive_import_controlled(
+            let result = frontend_core::prepare_game_files(
                 &paths,
                 &home,
                 &profiles,
+                selected.as_ref(),
                 |message| {
                     if let Ok(mut text) = progress.lock() {
                         *text = message.into();
@@ -787,6 +795,9 @@ impl App {
                 })
                 .or_else(|| matching.into_iter().next());
             self.import_profile = profile.map(|p| p.id.clone()).unwrap_or_default();
+            self.archive_profile = profile
+                .filter(|_| self.system_filter.is_some())
+                .map(|p| p.id.clone());
         }
         self.import_open = true;
     }
@@ -896,7 +907,7 @@ impl App {
             surface().show(ui, |ui| {
                 ui.add_space(16.0);
                 ui.label(RichText::new(heading).size(24.0).strong());
-                ui.label("Drop ZIP, 7z or RAR archives here, or choose Add games.");
+                ui.label("Drop game files or archives here, or choose Add games.");
                 ui.label(
                     RichText::new("Choose consoles to install, or join a friend from Multiplayer.")
                         .color(MUTED),
@@ -1788,19 +1799,35 @@ impl App {
                 .max_height((ctx.screen_rect().height() - 120.0).max(200.0))
                 .vscroll(true)
                 .show(ctx, |ui| {
-                    ui.heading("Add game archives");
-                    ui.label("Drop ZIP, 7z or RAR archives here, or choose files below.");
-                    ui.label("Archives and extracted files are scanned with Microsoft Defender before import.");
+                    ui.label("Choose a game file or a ZIP, 7z or RAR archive. Microsoft Defender scans it before MultiConsole saves a copy in your library.");
+                    if let Some(store) = &self.store {
+                        let selected = self.archive_profile.as_ref()
+                            .and_then(|id| store.settings.profiles.iter().find(|p| &p.id == id))
+                            .map_or("Auto-detect console", |p| frontend_core::system_name(&p.system));
+                        egui::ComboBox::from_id_salt("archive-console").selected_text(selected).show_ui(ui, |ui| {
+                            ui.selectable_value(&mut self.archive_profile, None, "Auto-detect console");
+                            for p in store.settings.profiles.iter().filter(|p| frontend_core::supported_system(&p.system)) {
+                                let label = format!("{} · {}", frontend_core::system_name(&p.system), p.name);
+                                ui.selectable_value(&mut self.archive_profile, Some(p.id.clone()), label);
+                            }
+                        });
+                    }
+                    ui.small("For a disc set or a game folder, choose its console and import the complete archive.");
                     ui.collapsing("Supported formats", |ui| {
-                        ui.label("Game Boy, Game Boy Color, Game Boy Advance and N64 cartridges; GameCube/Wii ISO, GCM, NKit, RVZ and WBFS; Wii U WUA.");
-                        ui.label("Games are copied into console folders. Original archives are kept; duplicates are skipped.");
-                        ui.label("Split WBFS and multi-game files need manual setup.");
+                        if let Some(store) = &self.store {
+                            for p in store.settings.profiles.iter().filter(|p| {
+                                frontend_core::supported_system(&p.system)
+                                    && self.archive_profile.as_ref().is_none_or(|id| id == &p.id)
+                            }) {
+                                ui.label(format!("{} · {}", frontend_core::system_name(&p.system), p.extensions.join(", ")));
+                            }
+                        }
                     });
-                    if ui.add(primary("Choose archives")).clicked() {
-                        archive_paths = rfd::FileDialog::new().add_filter("Game archives", &["zip", "7z", "rar"]).pick_files();
+                    if ui.add(primary("Choose games or archives")).clicked() {
+                        archive_paths = rfd::FileDialog::new().pick_files();
                     }
                     ui.add_space(8.0);
-                    ui.collapsing("Add extracted games", |ui| {
+                    ui.collapsing("Use files in their current folder", |ui| {
                     ui.label("Choose an emulator, then add files or a folder. Files stay in place and are not scanned with Defender.");
                     if let Some(store) = &self.store {
                         egui::ComboBox::from_id_salt("import-profile")
@@ -2083,6 +2110,9 @@ impl eframe::App for App {
                 .collect()
         });
         if !dropped.is_empty() {
+            if !self.import_open {
+                self.archive_profile = None;
+            }
             self.import_archives(dropped, ctx);
         }
         if self.remote_tools.running() {
@@ -2163,7 +2193,7 @@ impl eframe::App for App {
                         ui.label(RichText::new("READY").size(11.0).color(ACCENT));
                         if self.page == Page::Library {
                             ui.label(
-                                RichText::new("Drop game archives to import")
+                                RichText::new("Drop games or archives to import")
                                     .size(12.0)
                                     .color(MUTED),
                             );

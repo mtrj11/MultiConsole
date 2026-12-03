@@ -73,9 +73,27 @@ Copy-Verified (Join-Path $sourceRoot 'docs\DRIVE-SETUP.txt') 'START HERE.txt'
 Copy-Tree (Join-Path $sourceRoot 'local\runtime') 'local\runtime' @('logs','screenshots','recordings','shaderCache','cache')
 Copy-Tree (Join-Path $sourceRoot 'local\cores') 'local\cores'
 Copy-Tree (Join-Path $sourceRoot 'local\frontend') 'local\frontend' @('games','logs','sessions','imports','import-logs','library.lock','desktop.log','cache')
+$exportedSets = @{}
 foreach ($game in $library.games) {
     $rom = $game.path -replace '^\\\\\?\\',''
     if (-not $rom.StartsWith($sourceRoot + '\', [StringComparison]::OrdinalIgnoreCase)) { throw "Game outside checkout requires an explicit export mapping: $rom" }
+    $relative = $rom.Substring($sourceRoot.Length + 1)
+    if ($relative -match '^(local\\frontend\\games\\[a-z0-9]+\\sets\\[a-f0-9]{64})\\') {
+        $set = $Matches[1]
+        if (-not $exportedSets.ContainsKey($set)) {
+            Copy-Tree (Join-Path $sourceRoot $set) $set
+            $exportedSets[$set] = $true
+        }
+        continue
+    }
+    $numberedSbi = [IO.Path]::GetExtension($rom) -eq '.pbp' -and
+        (1..8 | Where-Object { Test-Path -LiteralPath ([IO.Path]::ChangeExtension($rom, $null).TrimEnd('.') + "_$_.sbi") } | Select-Object -First 1)
+    if ($numberedSbi -or (Test-Path -LiteralPath ($rom + '.data') -PathType Container) -or [IO.Path]::GetExtension($rom) -in @('.cue','.ccd','.toc','.m3u','.rpx','.tmd','.xex','.self') -or
+        [IO.Path]::GetFileName($rom) -in @('EBOOT.BIN','EBOOT.PBP') -or
+        (Test-Path -LiteralPath ([IO.Path]::ChangeExtension($rom, '.sbi'))) -or
+        (Test-Path -LiteralPath ([IO.Path]::ChangeExtension($rom, '.wbf1')))) {
+        throw "This game needs companion files. Import its complete archive with the console selected before export: $rom"
+    }
     Copy-Verified $rom $rom.Substring($sourceRoot.Length + 1)
 }
 # Cemu uses portable/ adjacent to its executable for all future saves/settings.

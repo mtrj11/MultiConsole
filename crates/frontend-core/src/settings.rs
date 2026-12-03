@@ -31,6 +31,23 @@ pub struct CoreProfile {
 
 impl CoreProfile {
     pub fn accepts(&self, path: &Path) -> bool {
+        if self.system == "xbox360" && path.extension().is_none() {
+            return self
+                .extensions
+                .iter()
+                .any(|ext| ext.eq_ignore_ascii_case("stfs"))
+                && matches!(crate::detect_console(path), Ok(Some(("xbox360", "stfs"))));
+        }
+        if self.system == "wiiu"
+            && path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("tmd"))
+            && !path
+                .file_name()
+                .is_some_and(|name| name.eq_ignore_ascii_case("title.tmd"))
+        {
+            return false;
+        }
         // Extracted PlayStation games contain many unrelated .bin assets.
         // Only the executable is a library entry, never every binary in a scan.
         if matches!(self.system.as_str(), "ps3" | "ps4" | "ps5")
@@ -142,6 +159,19 @@ impl Settings {
     pub fn add_missing_presets(&mut self, home: &Path) -> bool {
         let mut changed = false;
         for preset in crate::core_presets() {
+            if let Some(existing) = self
+                .profiles
+                .iter_mut()
+                .find(|p| p.id == preset.id && p.system == preset.system)
+            {
+                if !preset.previous_extensions.is_empty()
+                    && existing.extensions == preset.previous_extensions
+                {
+                    existing.extensions.clone_from(&preset.extensions);
+                    changed = true;
+                }
+                continue;
+            }
             if !self
                 .profiles
                 .iter()

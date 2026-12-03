@@ -102,8 +102,42 @@ pub struct ImportResult {
     pub ignored: usize,
 }
 
-/// Read-only scanning. Does not move ROMs, traverse symlinks, or delete files.
-/// Bounded to avoid accidental scans of an entire drive.
+pub(crate) fn entry_title(path: &std::path::Path, system: &str) -> String {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let generic_entry = stem.eq_ignore_ascii_case("eboot")
+        || stem.eq_ignore_ascii_case("default")
+        || (system == "wiiu"
+            && path.extension().is_some_and(|ext| {
+                ext.eq_ignore_ascii_case("rpx") || ext.eq_ignore_ascii_case("tmd")
+            }));
+    let mut title_path = path;
+    if generic_entry {
+        if let Some(parent) = path.parent() {
+            title_path = parent;
+            while title_path.file_name().is_some_and(|name| {
+                ["USRDIR", "PS3_GAME", "code"]
+                    .iter()
+                    .any(|n| name.eq_ignore_ascii_case(n))
+            }) {
+                if let Some(parent) = title_path.parent() {
+                    title_path = parent;
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+    if generic_entry {
+        title_path.file_name().or_else(|| path.file_stem())
+    } else {
+        path.file_stem()
+    }
+    .unwrap_or_default()
+    .to_string_lossy()
+    .replace('_', " ")
+}
+
+/// Scan extracted files in place. The entry limit bounds large folder walks.
 pub fn import_paths(paths: &[PathBuf], profile: &CoreProfile) -> Result<ImportResult> {
     profile.validate()?;
     let mut result = ImportResult::default();
@@ -172,38 +206,7 @@ pub fn import_paths(paths: &[PathBuf], profile: &CoreProfile) -> Result<ImportRe
                 }
             }
         } else if metadata.is_file() && profile.accepts(&path) {
-            let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-            let generic_entry = stem.eq_ignore_ascii_case("eboot")
-                || stem.eq_ignore_ascii_case("default")
-                || (profile.system == "wiiu"
-                    && path
-                        .extension()
-                        .is_some_and(|ext| ext.eq_ignore_ascii_case("rpx")));
-            let mut title_path = path.as_path();
-            if generic_entry {
-                if let Some(parent) = path.parent() {
-                    title_path = parent;
-                    while title_path.file_name().is_some_and(|name| {
-                        ["USRDIR", "PS3_GAME", "code"]
-                            .iter()
-                            .any(|n| name.eq_ignore_ascii_case(n))
-                    }) {
-                        if let Some(parent) = title_path.parent() {
-                            title_path = parent;
-                        } else {
-                            break;
-                        }
-                    }
-                }
-            }
-            let title = if generic_entry {
-                title_path.file_name()
-            } else {
-                path.file_stem()
-            }
-            .unwrap_or_default()
-            .to_string_lossy()
-            .replace('_', " ");
+            let title = entry_title(&path, &profile.system);
             result.games.push(Game {
                 id: path_id(&profile.system, &path),
                 title,
@@ -218,6 +221,7 @@ pub fn import_paths(paths: &[PathBuf], profile: &CoreProfile) -> Result<ImportRe
             result.ignored += 1;
         }
     }
+    crate::archive_import::hide_companions(&mut result, &seen, profile);
     result.games.sort_by_key(|game| game.title.to_lowercase());
     Ok(result)
 }

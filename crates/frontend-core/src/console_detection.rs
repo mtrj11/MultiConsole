@@ -1,7 +1,9 @@
 //! Bounded container identification, not a full game integrity/playability check.
 //! Layout references: Dolphin's docs/WiaAndRvz.md, DiscIO/WbfsBlob.{h,cpp},
-//! and Exzap/ZArchive's zarchivecommon.h. Never decompress game data here.
+//! and Exzap/ZArchive's zarchivecommon.h.
 use crate::Result;
+#[path = "disc_filesystems.rs"]
+mod disc_filesystems;
 use std::{
     fs::File,
     io::{Read, Seek, SeekFrom},
@@ -22,15 +24,25 @@ pub fn artwork_disc_id(path: &Path, expected: &str) -> Result<Option<String>> {
     let mut file = File::open(path).map_err(|e| e.to_string())?;
     let offset = match format {
         "iso" => 0,
-        "rvz" => 0x58,
+        "rvz" | "wia" => 0x58,
+        "ciso" => 0x8000,
+        "tgc" => u64::from(be32(&read_at::<4>(&mut file, 8)?)),
         "wbfs" => 1u64 << read_at::<12>(&mut file, 0)?[8],
+        "gcz" => {
+            let size = file.metadata().map_err(|e| e.to_string())?.len();
+            return Ok(disc_id(&gcz_header(&mut file, size)?[..6]));
+        }
         _ => return Ok(None),
     };
     let bytes = read_at::<6>(&mut file, offset)?;
-    Ok(bytes
+    Ok(disc_id(&bytes))
+}
+
+fn disc_id(bytes: &[u8]) -> Option<String> {
+    bytes
         .iter()
         .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
-        .then(|| String::from_utf8(bytes.to_vec()).expect("ASCII disc ID")))
+        .then(|| String::from_utf8(bytes.to_vec()).expect("ASCII disc ID"))
 }
 
 pub fn detect_console(path: &Path) -> Result<Option<(&'static str, &'static str)>> {
@@ -41,7 +53,24 @@ pub fn detect_console(path: &Path) -> Result<Option<(&'static str, &'static str)
         .to_ascii_lowercase();
     if !matches!(
         ext.as_str(),
-        "gb" | "gbc"
+        "" | "stfs"
+            | "con"
+            | "live"
+            | "pirs"
+            | "pbp"
+            | "exe"
+            | "wad"
+            | "gb"
+            | "gbc"
+            | "sgb"
+            | "u1"
+            | "ciso"
+            | "gcz"
+            | "wia"
+            | "tgc"
+            | "wud"
+            | "wux"
+            | "wuhb"
             | "gba"
             | "z64"
             | "v64"
@@ -57,7 +86,7 @@ pub fn detect_console(path: &Path) -> Result<Option<(&'static str, &'static str)
     }
     let mut file = File::open(path).map_err(|e| e.to_string())?;
     let size = file.metadata().map_err(|e| e.to_string())?.len();
-    if matches!(ext.as_str(), "gb" | "gbc" | "gba" | "bin") {
+    if matches!(ext.as_str(), "gb" | "gbc" | "sgb" | "gba" | "bin") {
         if let Some(system) = handheld(&mut file, size)? {
             return Ok(Some((system, system)));
         }
@@ -68,18 +97,138 @@ pub fn detect_console(path: &Path) -> Result<Option<(&'static str, &'static str)
     if ext == "wua" {
         return wua(&mut file, size).map(|()| Some(("wiiu", "wua")));
     }
-    if size < 4096 {
+    if size < 32
+        || (size < 4096 && !matches!(ext.as_str(), "gcz" | "pbp" | "tgc" | "wuhb" | "wia" | "rvz"))
+    {
         return Ok(None);
     }
     let header = read_at::<32>(&mut file, 0)?;
+    if ext == "wad" {
+        let invalid = "This WAD is incomplete or is not a bootable Wii channel.";
+        let len = |pos| u64::from(be32(&header[pos..]));
+        let ticket = len(0).next_multiple_of(64)
+            + len(8).next_multiple_of(64)
+            + len(12).next_multiple_of(64);
+        let tmd = ticket + len(16).next_multiple_of(64);
+        if len(0) != 32
+            || header[4..6] != *b"Is"
+            || len(16) < 0x1e4
+            || len(20) < 0x1e4
+            || len(24) == 0
+            || tmd + len(20).next_multiple_of(64) + len(24) > size
+        {
+            return Err(invalid.into());
+        }
+        let title = read_at::<8>(&mut file, tmd + 0x18c)?;
+        if !matches!(be32(&title), 0x0001_0001 | 0x0001_0002 | 0x0001_0004)
+            || read_at::<8>(&mut file, ticket + 0x1dc)? != title
+        {
+            return Err(invalid.into());
+        }
+        return Ok(Some(("wii", "wad")));
+    }
+    if matches!(ext.as_str(), "" | "stfs" | "con" | "live" | "pirs") {
+        // XContent metadata includes the title type and the number of SVOD fragments.
+        if size >= 0xa000 && matches!(&header[..4], b"CON " | b"LIVE" | b"PIRS") {
+            let meta = read_at::<12>(&mut file, 0x340)?;
+            if (0x971a..=size).contains(&u64::from(be32(&meta)))
+                && matches!(be32(&meta[8..]), 1 | 2)
+            {
+                let volume = read_at::<16>(&mut file, 0x39d)?;
+                let count = be32(&volume);
+                match (be32(&meta[4..]), be32(&volume[12..])) {
+                    (0x000d_0000, 0) if count == 0 => return Ok(Some(("xbox360", "stfs"))),
+                    (0x4000 | 0x7000, 1) if count >= 1 => {
+                        if count > 1 {
+                            validate_xbox_fragments(path, count)?;
+                        }
+                        return Ok(Some(("xbox360", "stfs")));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        return Ok(None);
+    }
+    if ext == "exe" {
+        let bytes = u64::from(u32::from_le_bytes(header[28..32].try_into().unwrap()));
+        return Ok(
+            (&header[..8] == b"PS-X EXE" && bytes > 0 && bytes + 2048 <= size)
+                .then_some(("ps1", "exe")),
+        );
+    }
+    if ext == "pbp" {
+        if &header[..4] != b"\0PBP" {
+            return Err("Invalid PBP header.".into());
+        }
+        let table = read_at::<32>(&mut file, 8)?;
+        let offsets: [u64; 8] = std::array::from_fn(|i| {
+            u64::from(u32::from_le_bytes(
+                table[4 * i..4 * i + 4].try_into().unwrap(),
+            ))
+        });
+        if offsets[0] < 40 || offsets.windows(2).any(|v| v[0] > v[1]) || offsets[7] > size {
+            return Err("Invalid PBP section offsets.".into());
+        }
+        if offsets[7] + 12 <= size {
+            let tag = read_at::<12>(&mut file, offsets[7])?;
+            if matches!(&tag, b"PSISOIMG0000" | b"PSTITLEIMG00") {
+                return Ok(Some(("ps1", "pbp")));
+            }
+            if &tag[..8] == b"NPUMDIMG" {
+                return Ok(Some(("psp", "pbp")));
+            }
+        }
+        if offsets[6] + 4 <= offsets[7]
+            && matches!(&read_at::<4>(&mut file, offsets[6])?, b"\x7fELF" | b"~PSP")
+        {
+            return Ok(Some(("psp", "pbp")));
+        }
+        return Ok(None);
+    }
+    match ext.as_str() {
+        "ciso" => return ciso(&mut file, size),
+        "gcz" => {
+            let system = disc_system(&gcz_header(&mut file, size)?)
+                .ok_or("GCZ contains no GameCube or Wii disc header.")?;
+            return Ok(Some((system, "gcz")));
+        }
+        "tgc" => {
+            let offset = u64::from(be32(&header[8..]));
+            let fst = u64::from(be32(&header[16..]));
+            let fst_size = u64::from(be32(&header[20..]));
+            if be32(&header) != 0xae0f_38a2
+                || offset < 56
+                || offset + 32 > size
+                || fst < offset
+                || fst_size < 12
+                || fst + fst_size > size
+                || disc_system(&read_at::<32>(&mut file, offset)?) != Some("gamecube")
+            {
+                return Err("Invalid GameCube TGC header.".into());
+            }
+            return Ok(Some(("gamecube", "tgc")));
+        }
+        "wud" | "iso"
+            if &header[..4] == b"WUP-"
+                && size >= 0x10004
+                && read_at::<4>(&mut file, 0x10000)? == [0xcc, 0x54, 0x9e, 0xb9] =>
+        {
+            return Ok(Some(("wiiu", "wud")))
+        }
+        "wux" => return wux(&mut file, size, &header).map(|()| Some(("wiiu", "wux"))),
+        "wuhb" => return wuhb(&mut file, size).map(|()| Some(("wiiu", "wuhb"))),
+        "wud" => return Err("Invalid Wii U disc header.".into()),
+        _ => {}
+    }
     if &header[..4] == b"WBFS" {
         return wbfs(&mut file, size, &header).map(|()| Some(("wii", "wbfs")));
     }
-    if &header[..4] == b"RVZ\x01" {
-        return rvz(&mut file, size);
+    if matches!(&header[..4], b"RVZ\x01" | b"WIA\x01") {
+        return wia_rvz(&mut file, size, &header[..4] == b"RVZ\x01");
     }
     // A named container must not silently fall through to raw-disc detection.
-    if matches!(ext.as_str(), "wbfs" | "rvz") {
+    if matches!(ext.as_str(), "wbfs" | "rvz" | "wia") {
         return Err(format!("Invalid {} signature.", ext.to_uppercase()));
     }
     let n64 = match &header[..4] {
@@ -91,7 +240,14 @@ pub fn detect_console(path: &Path) -> Result<Option<(&'static str, &'static str)
     if let Some(ext) = n64 {
         return Ok(Some(("n64", ext)));
     }
-    Ok(disc_system(&header).map(|system| (system, "iso")))
+    if let Some(system) = disc_system(&header) {
+        return Ok(Some((system, "iso")));
+    }
+    if ext == "iso" {
+        return disc_filesystems::identify(&mut file, size)
+            .map(|system| system.map(|s| (s, "iso")));
+    }
+    Ok(None)
 }
 
 // Cartridge identity only, not a ROM integrity check. Offsets/signatures follow
@@ -171,6 +327,43 @@ fn be32(bytes: &[u8]) -> u32 {
 fn be64(bytes: &[u8]) -> u64 {
     u64::from_be_bytes(bytes[..8].try_into().unwrap())
 }
+
+pub(crate) fn xbox_data_dir(header: &Path) -> std::path::PathBuf {
+    let mut name = header.as_os_str().to_owned();
+    name.push(".data");
+    name.into()
+}
+
+fn validate_xbox_fragments(header: &Path, count: u32) -> Result<()> {
+    let invalid =
+        "Incomplete Xbox 360 game. Import the package header and its .data folder in one archive.";
+    if count > 4096 {
+        return Err(invalid.into());
+    }
+    let directory = xbox_data_dir(header);
+    let parts = std::fs::read_dir(directory).map_err(|_| invalid.to_owned())?;
+    let mut found = 0;
+    for part in parts {
+        let part = part.map_err(|_| invalid.to_owned())?;
+        let name = part.file_name().to_string_lossy().to_ascii_lowercase();
+        if !part.file_type().is_ok_and(|f| f.is_file())
+            || part.metadata().map_err(|_| invalid.to_owned())?.len() == 0
+            || !name
+                .strip_prefix("data")
+                .is_some_and(|s| s.len() == 4 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return Err(invalid.into());
+        }
+        found += 1;
+        if found > count {
+            return Err(invalid.into());
+        }
+    }
+    if found != count {
+        return Err(invalid.into());
+    }
+    Ok(())
+}
 fn disc_system(header: &[u8]) -> Option<&'static str> {
     match (
         header[24..28] == [0x5d, 0x1c, 0x9e, 0xa3],
@@ -182,8 +375,116 @@ fn disc_system(header: &[u8]) -> Option<&'static str> {
     }
 }
 
+// Dolphin CISO stores only occupied logical blocks, in order after the map.
+// PSP CSO starts with the same four bytes but has a different index.
+fn ciso(file: &mut File, size: u64) -> Result<Option<(&'static str, &'static str)>> {
+    let invalid = "Invalid GameCube/Wii CISO block map or incomplete disc image.";
+    let h = read_at::<0x8000>(file, 0)?;
+    let block = u64::from(u32::from_le_bytes(h[4..8].try_into().unwrap()));
+    let map = &h[8..];
+    if &h[..4] != b"CISO" || block < 32 || map[0] != 1 || map.iter().any(|&b| b > 1) {
+        return Err(invalid.into());
+    }
+    let used = map.iter().filter(|&&b| b == 1).count() as u64;
+    let payload_end = 0x8000 + used * block;
+    // NKit appends recovery metadata after the last mapped block. Dolphin
+    // reads only the mapped blocks; keep the trailer in the imported copy.
+    if size < payload_end
+        || (size != payload_end
+            && (size - payload_end < 8
+                || !read_at::<8>(file, payload_end)?.starts_with(b"NKIT  v")))
+    {
+        return Err(invalid.into());
+    }
+    let system = disc_system(&read_at::<32>(file, 0x8000)?).ok_or(invalid)?;
+    Ok(Some((system, "ciso")))
+}
+
+fn gcz_header(file: &mut File, size: u64) -> Result<[u8; 32]> {
+    let invalid = "Invalid GCZ block header or incomplete disc image.";
+    let h = read_at::<32>(file, 0)?;
+    let packed = u64::from_le_bytes(h[8..16].try_into().unwrap());
+    let logical = u64::from_le_bytes(h[16..24].try_into().unwrap());
+    let block = u64::from(u32::from_le_bytes(h[24..28].try_into().unwrap()));
+    let count = u64::from(u32::from_le_bytes(h[28..32].try_into().unwrap()));
+    let data = 32 + count * 12;
+    if h[..4] != [1, 0xc0, 0x0b, 0xb1]
+        || !(32..=16 * 1024 * 1024).contains(&block)
+        || logical < 32
+        || count != logical.div_ceil(block)
+        || data.checked_add(packed) != Some(size)
+    {
+        return Err(invalid.into());
+    }
+    let first = u64::from_le_bytes(read_at::<8>(file, 32)?);
+    let raw = 1_u64 << 63;
+    let end = if count == 1 {
+        packed
+    } else {
+        u64::from_le_bytes(read_at::<8>(file, 40)?) & !raw
+    };
+    if first & !raw != 0 || end == 0 || end > block || end > packed {
+        return Err(invalid.into());
+    }
+    if first & raw != 0 {
+        if end != block {
+            return Err(invalid.into());
+        }
+        return read_at::<32>(file, data);
+    }
+    file.seek(SeekFrom::Start(data))
+        .map_err(|e| e.to_string())?;
+    let mut header = [0; 32];
+    flate2::read::ZlibDecoder::new(file.take(end))
+        .read_exact(&mut header)
+        .map_err(|_| invalid.to_owned())?;
+    Ok(header)
+}
+
+fn wux(file: &mut File, size: u64, h: &[u8]) -> Result<()> {
+    let invalid = "Invalid Wii U WUX sector table.";
+    let sector = u64::from(u32::from_le_bytes(h[8..12].try_into().unwrap()));
+    let logical = u64::from_le_bytes(h[16..24].try_into().unwrap());
+    if h[..8] != *b"WUX0\x2e\xd0\x99\x10"
+        || !sector.is_power_of_two()
+        || !(256..0x1000_0000).contains(&sector)
+        || !(0x10004..=32 * 1024 * 1024 * 1024).contains(&logical)
+    {
+        return Err(invalid.into());
+    }
+    let data = (32 + 4 * logical.div_ceil(sector)).next_multiple_of(sector);
+    for (offset, magic) in [(0u64, *b"WUP-"), (0x10000, [0xcc, 0x54, 0x9e, 0xb9])] {
+        let index = u64::from(u32::from_le_bytes(read_at::<4>(
+            file,
+            32 + 4 * (offset / sector),
+        )?));
+        let physical = data + index * sector + offset % sector;
+        if physical + 4 > size || read_at::<4>(file, physical)? != magic {
+            return Err(invalid.into());
+        }
+    }
+    Ok(())
+}
+
+fn wuhb(file: &mut File, size: u64) -> Result<()> {
+    let invalid = "Invalid Wii U homebrew bundle header.";
+    let h = read_at::<80>(file, 0)?;
+    let len = u64::from(be32(&h[4..]));
+    if &h[..4] != b"WUHB" || !(80..=size).contains(&len) || !(len..size).contains(&be64(&h[72..])) {
+        return Err(invalid.into());
+    }
+    for table in h[8..72].as_chunks::<16>().0 {
+        let offset = be64(table);
+        let bytes = be64(&table[8..]);
+        if offset < len || offset > size || bytes == 0 || bytes > size - offset {
+            return Err(invalid.into());
+        }
+    }
+    Ok(())
+}
+
 fn wbfs(file: &mut File, size: u64, header: &[u8]) -> Result<()> {
-    let invalid = "Invalid or unsupported WBFS metadata. Import a complete, single-game WBFS file; split .wbf1 parts and multi-game containers are not supported.";
+    let invalid = "Invalid or incomplete WBFS disc. For a split game, import the .wbfs and all numbered parts together in one archive.";
     let hd_shift = header[8];
     let wbfs_shift = header[9];
     if !(9..=16).contains(&hd_shift) || !(15..=31).contains(&wbfs_shift) || hd_shift > wbfs_shift {
@@ -224,14 +525,23 @@ fn wbfs(file: &mut File, size: u64, header: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn rvz(file: &mut File, size: u64) -> Result<Option<(&'static str, &'static str)>> {
-    let invalid = "Invalid or unsupported RVZ header or conflicting console metadata.";
+pub(crate) fn validate_split_wbfs(first: &Path, total: u64) -> Result<()> {
+    let mut file = File::open(first).map_err(|e| e.to_string())?;
+    let header = read_at::<32>(&mut file, 0)?;
+    if &header[..4] != b"WBFS" {
+        return Err("Invalid WBFS header.".into());
+    }
+    wbfs(&mut file, total, &header)
+}
+
+fn wia_rvz(file: &mut File, size: u64, rvz: bool) -> Result<Option<(&'static str, &'static str)>> {
+    let invalid = "Invalid or unsupported WIA/RVZ header or conflicting console metadata.";
     let header = read_at::<0x48>(file, 0)?;
     let disc_size = u64::from(be32(&header[12..]));
     let version = be32(&header[4..]);
     let compatible = be32(&header[8..]);
     if compatible > 0x0100_0000
-        || version < 0x0003_0000
+        || version < if rvz { 0x0003_0000 } else { 0x0008_0000 }
         || version < compatible
         || disc_size < 0xd5
         || disc_size > size - 0x48
@@ -248,8 +558,11 @@ fn rvz(file: &mut File, size: u64) -> Result<Option<(&'static str, &'static str)
     };
     let compression = be32(&disc[4..]);
     let chunk = be32(&disc[12..]);
-    if !matches!(compression, 0 | 2..=5)
-        || disc[0xd4] > 7
+    if !(if rvz {
+        matches!(compression, 0 | 2..=5)
+    } else {
+        compression <= 4 && chunk.is_multiple_of(0x20_0000)
+    }) || disc[0xd4] > 7
         || disc_size < 0xd5 + u64::from(disc[0xd4])
         || chunk < 32768
         || (chunk < 0x20_0000 && !chunk.is_power_of_two())
@@ -258,7 +571,7 @@ fn rvz(file: &mut File, size: u64) -> Result<Option<(&'static str, &'static str)
     {
         return Err(invalid.into());
     }
-    Ok(Some((kind, "rvz")))
+    Ok(Some((kind, if rvz { "rvz" } else { "wia" })))
 }
 
 fn wua(file: &mut File, size: u64) -> Result<()> {

@@ -44,10 +44,402 @@ fn prepare(path: &Path, store: &Store, scanner: &mut FakeScanner) -> Result<Prep
         &[path.into()],
         &store.home,
         &store.settings.profiles,
+        None,
         &|_| {},
         scanner,
         &ImportControl::default(),
     )
+}
+
+fn selected(path: &Path, store: &Store, profile: &CoreProfile) -> Result<PreparedZipImport> {
+    prepare_with_scanner(
+        &[path.into()],
+        &store.home,
+        &store.settings.profiles,
+        Some(profile),
+        &|_| {},
+        &mut FakeScanner::default(),
+        &ImportControl::default(),
+    )
+}
+
+fn ciso_fixture(system: &str, trailer: &[u8]) -> Vec<u8> {
+    let mut bytes = vec![0; 0x8000];
+    bytes[..4].copy_from_slice(b"CISO");
+    bytes[4..8].copy_from_slice(&4096_u32.to_le_bytes());
+    bytes[8] = 1;
+    bytes[10] = 1;
+    let mut first = rom(system);
+    first[..6].copy_from_slice(if system == "wii" {
+        b"RSPE01"
+    } else {
+        b"GF7E01"
+    });
+    bytes.extend_from_slice(&first);
+    bytes.extend_from_slice(&[0; 4096]);
+    bytes.extend_from_slice(trailer);
+    bytes
+}
+
+#[test]
+fn sparse_ciso_keeps_nkit_footer_and_deduplicates_archive_and_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&temp.path().join("library")).unwrap();
+    let path = temp.path().join("disc.ciso");
+    let zip = temp.path().join("disc.zip");
+    for (system, trailer) in [("wii", &b""[..]), ("gamecube", b"NKIT  v2 recovery data")] {
+        let bytes = ciso_fixture(system, trailer);
+        fs::write(&path, &bytes).unwrap();
+        assert_eq!(detect_console(&path).unwrap(), Some((system, "ciso")));
+        assert_eq!(
+            crate::artwork_disc_id(&path, system).unwrap().as_deref(),
+            Some(if system == "wii" { "RSPE01" } else { "GF7E01" })
+        );
+        zip_fixture(&zip, &[("Disc.ciso", &bytes)]);
+        let p = prepare(&zip, &store, &mut FakeScanner::default()).unwrap();
+        assert_eq!(p.commit(&mut store).unwrap().0, 1);
+        assert_eq!(
+            fs::read(
+                &store
+                    .library
+                    .games
+                    .iter()
+                    .find(|g| g.system == system)
+                    .unwrap()
+                    .path
+            )
+            .unwrap(),
+            bytes
+        );
+        let p = prepare(&path, &store, &mut FakeScanner::default()).unwrap();
+        assert_eq!(p.commit(&mut store).unwrap().0, 0);
+    }
+    for bytes in [
+        ciso_fixture("wii", b"bad trailer"),
+        {
+            let mut bytes = ciso_fixture("wii", b"");
+            bytes[9] = 2;
+            bytes
+        },
+        {
+            let mut bytes = ciso_fixture("gamecube", b"");
+            bytes.pop();
+            bytes
+        },
+    ] {
+        fs::write(&path, bytes).unwrap();
+        assert!(detect_console(&path).is_err());
+    }
+}
+
+#[test]
+fn gcz_and_wia_read_the_embedded_disc_identity() {
+    use flate2::{write::ZlibEncoder, Compression};
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("disc.gcz");
+    let mut block = rom("gamecube");
+    block[..6].copy_from_slice(b"GC6E01");
+    for raw in [false, true] {
+        let data = if raw {
+            block.clone()
+        } else {
+            let mut z = ZlibEncoder::new(Vec::new(), Compression::fast());
+            z.write_all(&block).unwrap();
+            z.finish().unwrap()
+        };
+        let mut bytes = vec![0; 44];
+        bytes[..4].copy_from_slice(&[1, 0xc0, 0x0b, 0xb1]);
+        bytes[8..16].copy_from_slice(&(data.len() as u64).to_le_bytes());
+        bytes[16..24].copy_from_slice(&(block.len() as u64).to_le_bytes());
+        bytes[24..28].copy_from_slice(&(block.len() as u32).to_le_bytes());
+        bytes[28..32].copy_from_slice(&1u32.to_le_bytes());
+        if raw {
+            bytes[39] = 0x80;
+        }
+        bytes.extend_from_slice(&data);
+        fs::write(&path, bytes).unwrap();
+        assert_eq!(detect_console(&path).unwrap(), Some(("gamecube", "gcz")));
+        assert_eq!(
+            crate::artwork_disc_id(&path, "gamecube")
+                .unwrap()
+                .as_deref(),
+            Some("GC6E01")
+        );
+    }
+    let path = temp.path().join("disc.wia");
+    let mut wia = crate::console_detection::tests::rvz_fixture("wii");
+    wia[..4].copy_from_slice(b"WIA\x01");
+    wia[0x4c..0x50].copy_from_slice(&4u32.to_be_bytes());
+    fs::write(&path, wia).unwrap();
+    assert_eq!(detect_console(&path).unwrap(), Some(("wii", "wia")));
+}
+
+#[test]
+fn ps1_playlist_keeps_tracks_and_subchannels_in_both_import_modes() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&temp.path().join("library")).unwrap();
+    let profile = store
+        .settings
+        .profiles
+        .iter()
+        .find(|p| p.system == "ps1")
+        .unwrap()
+        .clone();
+    let source = temp.path().join("game.zip");
+    zip_fixture(
+        &source,
+        &[
+            ("Game.m3u", b"Disc 1/disc.cue\n"),
+            ("Disc 1/disc.cue", b"FILE \"Track 01.bin\" BINARY\n"),
+            ("Disc 1/Track 01.bin", &rom("unknown")),
+            ("Disc 1/disc.sbi", b"SBI\0"),
+        ],
+    );
+    let p = selected(&source, &store, &profile).unwrap();
+    assert_eq!(p.commit(&mut store).unwrap().0, 1);
+    let game = &store.library.games[0];
+    assert!(game.path.ends_with("Game.m3u"));
+    let folder = game.path.parent().unwrap();
+    assert_eq!(
+        fs::read(folder.join("Disc 1/Track 01.bin")).unwrap(),
+        rom("unknown")
+    );
+    assert!(folder.join("Disc 1/disc.sbi").is_file());
+    let scan = crate::import_paths(&[folder.to_owned()], &profile).unwrap();
+    assert_eq!(scan.games.len(), 1);
+    assert!(scan.games[0].path.ends_with("Game.m3u"));
+    assert_eq!(
+        selected(&source, &store, &profile)
+            .unwrap()
+            .commit(&mut store)
+            .unwrap()
+            .0,
+        0
+    );
+    for cue in [
+        "FILE \"missing.bin\" BINARY",
+        "FILE \"../outside.bin\" BINARY",
+    ] {
+        zip_fixture(&source, &[("disc.cue", cue.as_bytes())]);
+        assert!(selected(&source, &store, &profile).is_err());
+    }
+    zip_fixture(
+        &source,
+        &[("game.m3u", b"disc.chd"), ("disc.chd", b"broken")],
+    );
+    assert!(selected(&source, &store, &profile).is_err());
+}
+
+#[test]
+fn split_wii_disc_and_selected_profile_survive_import() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&temp.path().join("library")).unwrap();
+    let zip = temp.path().join("Wii.zip");
+    let bytes = crate::console_detection::tests::wbfs_fixture();
+    let (a, b) = bytes.split_at(3 * 1024 * 1024);
+    zip_fixture(&zip, &[("Game.wbfs", a), ("Game.wbf1", b)]);
+    let prepared = prepare(&zip, &store, &mut FakeScanner::default()).unwrap();
+    assert_eq!(prepared.commit(&mut store).unwrap().0, 1);
+    let game = &store.library.games[0];
+    assert_eq!(game.system, "wii");
+    assert_eq!(fs::read(game.path.with_extension("wbf1")).unwrap(), b);
+    assert!(prepare(&game.path, &store, &mut FakeScanner::default()).is_err());
+
+    let n64 = temp.path().join("Game.u1");
+    fs::write(&n64, rom("n64")).unwrap();
+    let mut custom = store
+        .settings
+        .profiles
+        .iter()
+        .find(|p| p.system == "n64")
+        .unwrap()
+        .clone();
+    custom.id = "n64-custom".into();
+    store.settings.profiles.push(custom.clone());
+    let prepared = selected(&n64, &store, &custom).unwrap();
+    assert_eq!(prepared.result.games[0].profile_id, custom.id);
+}
+
+#[test]
+fn portable_and_channel_packages_identify_their_bootable_payloads() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("title.pbp");
+    let mut image = vec![0; 4096];
+    image[..4].copy_from_slice(b"\0PBP");
+    for slot in 0..8 {
+        image[8 + slot * 4..12 + slot * 4].copy_from_slice(&64u32.to_le_bytes());
+    }
+    for (system, tag) in [("ps1", b"PSISOIMG0000"), ("psp", b"NPUMDIMG\0\0\0\0")] {
+        image[64..76].copy_from_slice(tag);
+        fs::write(&path, &image).unwrap();
+        assert_eq!(detect_console(&path).unwrap(), Some((system, "pbp")));
+    }
+    let path = temp.path().join("title.wad");
+    let mut wad = vec![0; 4096];
+    wad[3] = 32;
+    wad[4..6].copy_from_slice(b"Is");
+    for i in [16, 20] {
+        wad[i..i + 4].copy_from_slice(&512u32.to_be_bytes());
+    }
+    wad[27] = 32;
+    for offset in [64 + 0x1dc, 576 + 0x18c] {
+        wad[offset..offset + 8].copy_from_slice(b"\0\x01\0\x01ABCD");
+    }
+    fs::write(&path, &wad).unwrap();
+    assert_eq!(detect_console(&path).unwrap(), Some(("wii", "wad")));
+    wad[576 + 0x18c + 3] = 0;
+    fs::write(&path, &wad).unwrap();
+    assert!(detect_console(&path).is_err());
+    let path = temp.path().join("58410001");
+    let mut stfs = vec![0; 0xa000];
+    stfs[..4].copy_from_slice(b"LIVE");
+    stfs[0x340..0x344].copy_from_slice(&0x971au32.to_be_bytes());
+    stfs[0x344..0x348].copy_from_slice(&0x000d0000u32.to_be_bytes());
+    stfs[0x34b] = 2;
+    fs::write(&path, &stfs).unwrap();
+    assert_eq!(detect_console(&path).unwrap(), Some(("xbox360", "stfs")));
+    stfs[0x345] = 0;
+    fs::write(&path, &stfs).unwrap();
+    assert_eq!(detect_console(&path).unwrap(), None);
+}
+
+#[test]
+fn games_on_demand_keeps_the_header_name_and_all_fragments() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&temp.path().join("library")).unwrap();
+    let zip = temp.path().join("game.zip");
+    let mut header = vec![0; 0xa000];
+    header[..4].copy_from_slice(b"LIVE");
+    header[0x340..0x344].copy_from_slice(&0x971au32.to_be_bytes());
+    header[0x344..0x348].copy_from_slice(&0x7000u32.to_be_bytes());
+    header[0x34b] = 2;
+    header[0x39d..0x3a1].copy_from_slice(&2u32.to_be_bytes());
+    header[0x3ac] = 1;
+    zip_fixture(
+        &zip,
+        &[
+            ("12345678", &header),
+            ("12345678.data/Data0000", b"first"),
+            ("12345678.data/Data0001", b"second"),
+        ],
+    );
+    assert_eq!(
+        prepare(&zip, &store, &mut FakeScanner::default())
+            .unwrap()
+            .commit(&mut store)
+            .unwrap()
+            .0,
+        1
+    );
+    let game = &store.library.games[0];
+    assert_eq!(game.system, "xbox360");
+    assert!(game.path.ends_with("12345678"));
+    assert_eq!(
+        fs::read(crate::console_detection::xbox_data_dir(&game.path).join("Data0001")).unwrap(),
+        b"second"
+    );
+    zip_fixture(
+        &zip,
+        &[("12345678", &header), ("12345678.data/Data0000", b"first")],
+    );
+    assert!(prepare(&zip, &store, &mut FakeScanner::default())
+        .unwrap()
+        .result
+        .games
+        .is_empty());
+}
+
+#[test]
+fn shared_iso_name_uses_the_boot_file_for_playstation_and_xbox() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("disc.iso");
+    for (system, line) in [
+        ("ps1", "BOOT = cdrom:\\GAME.EXE;1"),
+        ("ps2", "BOOT2 = cdrom0:\\GAME.ELF;1"),
+    ] {
+        let mut image = vec![0; 32 * 2048];
+        let pvd = &mut image[16 * 2048..17 * 2048];
+        pvd[..7].copy_from_slice(b"\x01CD001\x01");
+        let root = &mut pvd[156..190];
+        root[0] = 34;
+        root[2] = 20;
+        root[10..14].copy_from_slice(&2048u32.to_le_bytes());
+        root[25] = 2;
+        let cnf = &mut image[20 * 2048..21 * 2048];
+        cnf[0] = 45;
+        cnf[2] = 24;
+        cnf[10] = line.len() as u8;
+        cnf[32] = 12;
+        cnf[33..45].copy_from_slice(b"SYSTEM.CNF;1");
+        image[24 * 2048..24 * 2048 + line.len()].copy_from_slice(line.as_bytes());
+        fs::write(&path, &image).unwrap();
+        assert_eq!(detect_console(&path).unwrap(), Some((system, "iso")));
+        image[20 * 2048 + 2..20 * 2048 + 6].fill(0xff);
+        fs::write(&path, &image).unwrap();
+        assert_eq!(detect_console(&path).unwrap(), None);
+    }
+    for (system, name, magic) in [
+        ("xbox", b"default.xbe", b"XBEH"),
+        ("xbox360", b"default.xex", b"XEX2"),
+    ] {
+        let mut image = vec![0; 40 * 2048];
+        let header = &mut image[32 * 2048..33 * 2048];
+        header[..20].copy_from_slice(b"MICROSOFT*XBOX*MEDIA");
+        header[20] = 34;
+        header[24] = 64;
+        let entry = &mut image[34 * 2048..35 * 2048];
+        entry[4] = 36;
+        entry[8] = 4;
+        entry[13] = 11;
+        entry[14..25].copy_from_slice(name);
+        image[36 * 2048..36 * 2048 + 4].copy_from_slice(magic);
+        fs::write(&path, &image).unwrap();
+        assert_eq!(detect_console(&path).unwrap(), Some((system, "iso")));
+        image[36 * 2048..36 * 2048 + 4].fill(0);
+        fs::write(&path, &image).unwrap();
+        assert_eq!(detect_console(&path).unwrap(), None);
+    }
+}
+
+#[test]
+fn existing_builtin_profiles_get_new_formats_and_custom_lists_persist() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut store = Store::open(temp.path()).unwrap();
+    let gc = store
+        .settings
+        .profiles
+        .iter_mut()
+        .find(|p| p.system == "gamecube")
+        .unwrap();
+    gc.extensions.retain(|e| e != "wia" && e != "m3u");
+    gc.name = "My Dolphin".into();
+    let wii = store
+        .settings
+        .profiles
+        .iter_mut()
+        .find(|p| p.system == "wii")
+        .unwrap();
+    wii.extensions = vec!["iso".into()];
+    assert!(store.settings.add_missing_presets(temp.path()));
+    let gc = store
+        .settings
+        .profiles
+        .iter()
+        .find(|p| p.system == "gamecube")
+        .unwrap();
+    assert!(gc.accepts(Path::new("game.wia")));
+    assert_eq!(gc.name, "My Dolphin");
+    assert_eq!(
+        store
+            .settings
+            .profiles
+            .iter()
+            .find(|p| p.system == "wii")
+            .unwrap()
+            .extensions,
+        ["iso"]
+    );
+    assert!(!store.settings.add_missing_presets(temp.path()));
 }
 
 #[test]
@@ -403,6 +795,7 @@ fn cancelled_prepared_import_cleans_up_without_publishing() {
         &[path],
         &store.home,
         &store.settings.profiles,
+        None,
         &|_| {},
         &mut FakeScanner::default(),
         &control,
@@ -429,6 +822,7 @@ fn cancellation_during_extraction_cleans_pending_files() {
         &[path],
         &store.home,
         &store.settings.profiles,
+        None,
         &|stage| {
             if stage.starts_with("Extracting file") {
                 control.cancel();

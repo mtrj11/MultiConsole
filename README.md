@@ -133,28 +133,40 @@ need testing. No automated Tailscale share creation or revocation is implemented
 ```
 
 The script prefers the release desktop executable and falls back to debug.
-Drop ZIP, 7z or RAR archives onto the window, or use **Add games → Choose
-archives**. Windows Defender scans a private copy before the archive is parsed or
-extracted, then scans the extracted files. Any scan failure stops the whole batch.
-The importer detects N64 cartridges, GameCube/Wii ISO/GCM (including NKit ISO)
-and RVZ, Wii WBFS, and Wii U WUA from container metadata. It copies games into
-the library's `games/<console>/` folders,
-and adds them to the matching left-column filters. Original archives stay untouched.
-Content hashes prevent repeated/repacked imports from creating duplicate
-managed entries. Human-readable titles remain in the library; managed filenames
-use hashes. Existing manually imported entries are not migrated automatically.
-Different encodings of the same game (for example ISO and WBFS) are separate
-files and are not deduplicated against each other.
+Drop a game file or a ZIP, 7z or RAR archive onto the window, or use **Add games →
+Choose games or archives**. Defender scans a private copy before import and scans
+the contents of archives after extraction. Games appear under their console in the
+library. Re-importing the same file skips the duplicate. Different encodings of
+the same disc, such as ISO and RVZ, count as separate files.
 
-WBFS imports require a complete single-game file; split `.wbf1` companions and
-multi-game WBFS containers need manual setup. RVZ's embedded disc metadata
-distinguishes GameCube from Wii. WUA imports require one Wii U base game with
-`code`, `content` and `meta` directories; bundled updates/DLC stay in the same
-WUA. Update-only, DLC-only and multi-base WUA containers are not auto-imported.
-Zero-ID WUA folders used by some writers are recognized with extra checks for
-nonempty XML/RPX entries; the archive is preserved unchanged.
-Detection performs bounded structural checks, not a full game integrity or
-gameplay test. Originals retain their compressed game formats; no conversion.
+#### Game formats
+
+| Console | Game files |
+| --- | --- |
+| Game Boy / Color / Advance | GB, SGB, GBC, GBA |
+| Nintendo 64 | Z64, V64, N64, BIN, U1 cartridges |
+| GameCube | ISO, GCM, CISO, GCZ, RVZ, WIA, TGC, DOL, ELF, M3U |
+| Wii | ISO, GCM, CISO, GCZ, RVZ, WIA, WBFS, bootable channel WAD, DOL, ELF, M3U |
+| Wii U | WUA, WUD, WUX, Wii U disc ISO, RPX, ELF, WUHB, title.tmd with its title files |
+| PlayStation | CUE, TOC, CCD, M3U, PBP, CHD, PS-X EXE, BIN, IMG, ISO |
+| PlayStation 2 | ISO, BIN, IMG, MDF, GZ, CSO, ZSO, CHD, ELF |
+| PSP | ISO, CSO, CHD, PBP, ELF, PRX |
+| PlayStation 3 | Extracted PS3_GAME/USRDIR/EBOOT.BIN, SELF, ELF. Install PKG titles in RPCS3 first. |
+| Xbox | XISO disc images with the .iso extension |
+| Xbox 360 | ISO, extracted XEX games, Xbox Live Arcade and Games on Demand packages (including extensionless headers). Include the .data folder for split titles. |
+
+**Auto-detect console** reads identifying headers, including the disc inside
+GameCube and Wii CISO, GCZ, WIA and RVZ containers. NKit ISO and CISO can stay
+in their original formats. For shared formats such as CHD, select the console
+under **Add games**. Expand **Supported formats** there to see the extensions
+enabled in your own emulator profiles.
+
+For a multi-disc or multi-file game, select its console and import the complete
+archive. Keep playlists, track descriptors, disc tracks and optional subchannel
+files in their original folders. Split Wii discs need the .wbfs file and its
+numbered .wbf1, .wbf2, … parts together. A WUA must contain one base game and
+may include its updates and DLC. Encrypted games still require the keys or
+firmware used by their emulator.
 
 Import results report actual duplicate counts, ignored text/artwork, and skipped
 game filenames/formats with reasons. Long results scroll with Dismiss always
@@ -181,13 +193,12 @@ Decoder processes have a 2 GiB Windows commit-memory cap, format-specific memory
 options, bounded output, cancellation and a 30-minute batch decoding deadline.
 Limits remain 16 archives per batch, 4,096 entries per archive, 32 GiB per file,
 and 64 GiB total extraction. Unsafe paths, links, encrypted/split archives,
-malformed metadata, overlaps and ambiguous layouts are rejected. Nested archives,
-self-extracting executables and other console/container formats are not
-automatically imported.
+malformed metadata and overlapping entries are rejected. Unpack nested and
+multi-volume archives before choosing the game to import.
 
-For other formats, select a console in the **left column**, then use **Add games →
-Manual import**. This read-only path leaves files in place and does not run
-Defender. Shared/unknown formats require an explicit profile. Search, favorites,
+To use an existing game folder without copying it, open **Add games → Use files
+in their current folder** and select the emulator. This option references the
+original files and skips the import scan. Search, favorites,
 recent launches, and console filters are implemented. DS, DSi, and 3DS-family
 consoles are excluded.
 

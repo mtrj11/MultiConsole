@@ -14,6 +14,8 @@ pub struct CorePreset {
     #[serde(default)]
     pub args: Vec<String>,
     pub extensions: Vec<String>,
+    #[serde(default)]
+    pub previous_extensions: Vec<String>,
     pub setup: String,
     pub docs: String,
 }

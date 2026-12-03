@@ -19,6 +19,9 @@ use tempfile::TempDir;
 
 #[path = "archive_formats.rs"]
 mod formats;
+#[path = "archive_sets.rs"]
+mod sets;
+pub(crate) use sets::hide_companions;
 
 const MAX_ENTRIES: usize = 4096;
 const MAX_FILE: u64 = 32 * 1024 * 1024 * 1024;
@@ -122,13 +125,33 @@ pub fn prepare_zip_import_controlled(
     progress: impl Fn(&str),
     control: ImportControl,
 ) -> Result<PreparedZipImport> {
+    prepare_game_files(paths, home, profiles, None, progress, control)
+}
+
+/// Import with content detection, or keep a selected console's disc and folder sets together.
+pub fn prepare_game_files(
+    paths: &[PathBuf],
+    home: &Path,
+    profiles: &[CoreProfile],
+    selected: Option<&CoreProfile>,
+    progress: impl Fn(&str),
+    control: ImportControl,
+) -> Result<PreparedZipImport> {
     let mut scanner = Defender {
         home,
         control: &control,
         timeout: Duration::from_secs(15 * 60),
         log_folder: "import-logs",
     };
-    prepare_with_scanner(paths, home, profiles, &progress, &mut scanner, &control)
+    prepare_with_scanner(
+        paths,
+        home,
+        profiles,
+        selected,
+        &progress,
+        &mut scanner,
+        &control,
+    )
 }
 
 trait Scanner {
@@ -205,24 +228,25 @@ fn prepare_with_scanner(
     paths: &[PathBuf],
     home: &Path,
     profiles: &[CoreProfile],
+    selected: Option<&CoreProfile>,
     progress: &impl Fn(&str),
     scanner: &mut impl Scanner,
     control: &ImportControl,
 ) -> Result<PreparedZipImport> {
     control.check()?;
     if paths.is_empty() || paths.len() > 16 {
-        return Err("Choose between 1 and 16 archives per import.".into());
+        return Err("Choose between 1 and 16 game files or archives.".into());
     }
     let mut archive_bytes = 0_u64;
     for path in paths {
         plain_ancestors(path)?;
         let meta = fs::metadata(path).map_err(|e| e.to_string())?;
         if !meta.is_file() || meta.len() > MAX_FILE {
-            return Err("Each archive must be a regular file no larger than 32 GiB.".into());
+            return Err("Each file must be a regular file no larger than 32 GiB.".into());
         }
         archive_bytes += meta.len();
         if archive_bytes > MAX_TOTAL {
-            return Err("Selected archives exceed the 64 GiB batch limit.".into());
+            return Err("Selected files exceed the 64 GiB batch limit.".into());
         }
     }
     let staging_root = home.join("imports");
@@ -248,7 +272,7 @@ fn prepare_with_scanner(
     let deadline = Instant::now() + Duration::from_secs(30 * 60);
     for (index, path) in paths.iter().enumerate() {
         progress(&format!(
-            "Copying archive {}/{}: {}",
+            "Copying file {}/{}: {}",
             index + 1,
             paths.len(),
             path.file_name().unwrap_or_default().to_string_lossy()
@@ -263,18 +287,42 @@ fn prepare_with_scanner(
             .create_new(true)
             .open(&archive_path)
             .map_err(|e| e.to_string())?;
-        bounded_copy(&mut source, &mut copy, MAX_FILE, control)?;
+        let copied = bounded_copy(&mut source, &mut copy, MAX_FILE, control)?;
         copy.sync_all().map_err(|e| e.to_string())?;
         drop(copy);
         let mut archive_file = locked_read(&archive_path)?;
-        progress("Windows Defender: scanning archive before extraction…");
+        progress("Windows Defender: scanning file…");
         scanner.scan(&archive_path)?;
         control.check()?;
         // Do not parse even the central directory until the scanner succeeds.
-        let format = formats::detect(&mut archive_file)?;
         let payload = prepared._staging.path().join(format!("files-{index}"));
         fs::create_dir(&payload).map_err(|e| e.to_string())?;
-        let entries = if format == formats::Format::Zip {
+        let format = formats::detect(&mut archive_file);
+        let archived = format.is_ok();
+        let entries = if let Err(error) = &format {
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .ok_or("Invalid game filename.")?;
+            let relative = safe_name(name)?;
+            if matches!(sets::ext(path).as_str(), "zip" | "7z" | "rar") {
+                return Err(error.clone());
+            }
+            if sets::loose_companions(path) {
+                return Err(format!("{} has companion files. Choose its complete archive or use files in their current folder.",name));
+            }
+            let target = payload.join(&relative);
+            fs::hard_link(&archive_path, &target).map_err(|e| e.to_string())?;
+            prepared._locked.push(archive_file);
+            if !profiles.iter().any(|p| p.accepts(&target)) && detect_console(&target)?.is_none() {
+                return Err(error.clone());
+            }
+            total = total.checked_add(copied).ok_or("Import size overflow")?;
+            if total > MAX_TOTAL {
+                return Err("Import exceeds the 64 GiB total limit.".into());
+            }
+            vec![(relative, false, copied)]
+        } else if format == Ok(formats::Format::Zip) {
             progress("Validating ZIP paths and size limits…");
             preflight(&mut archive_file)?;
             let mut archive = zip::ZipArchive::with_config(
@@ -394,6 +442,7 @@ fn prepare_with_scanner(
             }
             entries
         } else {
+            let format = format?;
             progress("Validating archive paths and size limits…");
             let decoder = formats::Decoder::new(home, scanner, control, deadline)?;
             let entries = decoder.entries(&archive_path, format, control)?;
@@ -428,10 +477,41 @@ fn prepare_with_scanner(
                 .map(|entry| (entry.path, entry.directory, entry.size))
                 .collect()
         };
-        progress("Windows Defender: scanning extracted files…");
-        scanner.scan(&payload)?;
+        if archived {
+            progress("Windows Defender: scanning extracted files…");
+            scanner.scan(&payload)?;
+        }
         control.check()?;
         progress("Detecting consoles and preparing the library…");
+        let detected_profile = if archived && selected.is_none() {
+            match sets::layout_console(&payload, &entries) {
+                Ok(Some(system)) => profiles.iter().find(|p| p.system == system),
+                Ok(None) => None,
+                Err(message) => {
+                    prepared.result.warnings.push(format!(
+                        "{}: {message}",
+                        path.file_name().unwrap_or_default().to_string_lossy()
+                    ));
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
+        let chosen = selected.or(detected_profile);
+        if let Some(profile) = chosen {
+            if sets::prepare(
+                &payload,
+                &entries,
+                home,
+                profile,
+                &mut prepared,
+                &mut identities,
+                archived,
+            )? {
+                continue;
+            }
+        }
         for (relative, directory, _) in entries {
             if directory {
                 continue;
@@ -460,7 +540,12 @@ fn prepare_with_scanner(
                         };
                         *skipped_formats.entry(ext).or_default() += 1;
                         if prepared.result.warnings.len() < 12 {
-                            let reason = match other { Err(e) => e, _ => "Unsupported format or unrecognized game header; use manual import for other formats.".into() };
+                            let reason = match other {
+                                Err(e) => e,
+                                _ if profiles.iter().any(|p| p.accepts(&source)) =>
+                                    "Choose its console in Add games. For a disc set or game folder, choose the complete archive.".into(),
+                                _ => "Could not identify a game. Check the supported formats in Add games.".into(),
+                            };
                             prepared
                                 .result
                                 .warnings
@@ -470,8 +555,9 @@ fn prepare_with_scanner(
                     continue;
                 }
             };
-            let Some(profile) = profiles
-                .iter()
+            let Some(profile) = chosen
+                .into_iter()
+                .chain(profiles.iter())
                 .find(|p| p.system == system && p.accepts(Path::new(&format!("game.{extension}"))))
             else {
                 if prepared.result.warnings.len() < 20 {
