@@ -245,6 +245,24 @@ impl RemoteTools {
             } else {
                 ui.label("Passthrough connects up to four remotes. Check player order in the game.");
             }
+            if !draft.bluetooth_passthrough {
+                let real_players: Vec<u8> = draft.ports.iter().enumerate()
+                    .filter(|(_, p)| **p == WiiDevice::RealRemote).map(|(i, _)| i as u8 + 1).collect();
+                if draft.mouse_pointer_player.is_some_and(|p| !real_players.contains(&p)) {
+                    draft.mouse_pointer_player = None;
+                }
+                let mut mouse = draft.mouse_pointer_player.is_some();
+                if ui.add_enabled(!real_players.is_empty(), egui::Checkbox::new(&mut mouse, "Use mouse for pointing (no sensor bar)")).changed() {
+                    draft.mouse_pointer_player = if mouse { real_players.first().copied() } else { None };
+                }
+                if let Some(player) = &mut draft.mouse_pointer_player {
+                    egui::ComboBox::from_id_salt("mouse_remote_player").selected_text(format!("Player {player}"))
+                        .show_ui(ui, |ui| { for p in &real_players { ui.selectable_value(player, *p, format!("Player {p}")); } });
+                    ui.small("Move the mouse over the game to point. Use the Wii Remote for buttons and motion. Save and relaunch to apply.");
+                }
+            } else {
+                ui.small("Mouse pointing is available with Standard Bluetooth.");
+            }
             ui.checkbox(&mut draft.sensor_bar_top, "Sensor bar is above the screen");
             if !draft.enabled { ui.colored_label(Color32::LIGHT_YELLOW, "Using emulator defaults."); }
             ui.label("For a physical Wii Remote or Remote Plus, select Real Wii Remote.");
@@ -301,7 +319,7 @@ impl RemoteTools {
                 ui.label("1. Close other Wii emulators and launch a game.");
                 ui.label("2. Press SYNC on Player 1’s remote first, then on the others in order.");
                 ui.label("3. Check the player lights. To reorder, use HOME → Wii Remote Settings → Reconnect, or turn off the remotes and reconnect in order.");
-                ui.label("4. Test each player’s buttons, motion and pointer. Pointing requires a powered sensor bar.");
+                ui.label("4. Test buttons, motion and pointing. Use a powered sensor bar, or turn on mouse pointing above.");
                 });
             }
             if wii_running {

@@ -60,6 +60,8 @@ void SetVRMotion(unsigned port, const float accel[3], const float gyro[3], const
 void UpdateAccelerometer(unsigned port);
 void UpdateGyro(unsigned port);
 void Update();
+// Only modifies camera bytes in a real remote's input report. Called on the emulation thread.
+bool ApplyMouseIR(unsigned port, unsigned char* report, unsigned size);
 void Shutdown();
 void ResetControllers(const WiimoteUpdateFlags& f);
 void BluetoothPassthroughBind();

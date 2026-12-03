@@ -21,6 +21,26 @@ std::atomic<bool> stopping=false;
 std::mutex command_mutex;
 std::map<std::string,unsigned> leds;
 std::map<std::string,bool> nunchuks;
+struct MouseTarget {
+  HANDLE process = nullptr;
+  unsigned pid = 0;
+  double aspect = 16.0 / 9.0;
+  ~MouseTarget() { if(process)CloseHandle(process); }
+} mouse_target;
+
+json mouse_position() {
+  std::lock_guard lock(command_mutex);
+  if(!mouse_target.process || WaitForSingleObject(mouse_target.process,0)!=WAIT_TIMEOUT)return nullptr;
+  HWND window=GetForegroundWindow();DWORD pid=0;GetWindowThreadProcessId(window,&pid);
+  POINT p;RECT r;
+  if(pid!=mouse_target.pid || IsIconic(window) || !GetCursorPos(&p) || !ScreenToClient(window,&p) || !GetClientRect(window,&r) || r.right<=0 || r.bottom<=0)return nullptr;
+  double width=r.right,height=r.bottom;
+  if(width/height>mouse_target.aspect)width=height*mouse_target.aspect;
+  else height=width/mouse_target.aspect;
+  const double x=(p.x-(r.right-width)/2)/width,y=(p.y-(r.bottom-height)/2)/height;
+  if(x<0 || x>1 || y<0 || y>1)return nullptr;
+  return json{{"pid",mouse_target.pid},{"position",json::array({x,y})}};
+}
 std::string identity(const char *path) {
   std::string normalized(path);for(auto &c:normalized)c=std::tolower(static_cast<unsigned char>(c));
   BCRYPT_ALG_HANDLE alg=nullptr;unsigned char hash[32];
@@ -71,7 +91,14 @@ int main() {
       if(c!='\n') {if(line.size()>=2048)break;line+=c;continue;}
       try {
         auto value=json::parse(line);line.clear();
-        if(value.size()!=2 || !value["leds"].is_object() || value["leds"].size()>4 || !value["nunchuk"].is_object() || value["nunchuk"].size()!=value["leds"].size())break;
+        if(value.size()<2 || value.size()>3 || !value["leds"].is_object() || value["leds"].size()>4 || !value["nunchuk"].is_object() || value["nunchuk"].size()!=value["leds"].size())break;
+        unsigned mouse_pid=0;double aspect=16.0/9.0;
+        if(value.contains("mouse")) {
+          auto m=value["mouse"];
+          if(!m.is_object() || m.size()!=2 || !m["pid"].is_number_unsigned() || !m["aspect"].is_number())throw std::runtime_error("mouse");
+          mouse_pid=m["pid"].get<unsigned>();aspect=m["aspect"].get<double>();
+          if(!std::isfinite(aspect) || aspect<1 || aspect>3)throw std::runtime_error("aspect");
+        } else if(value.size()!=2)throw std::runtime_error("command");
         std::map<std::string,unsigned> next;
         std::map<std::string,bool> extensions;
         for(auto it=value["leds"].begin();it!=value["leds"].end();++it) {
@@ -81,6 +108,12 @@ int main() {
           extensions[it.key()]=value["nunchuk"][it.key()].get<bool>();
         }
         std::lock_guard lock(command_mutex);leds=std::move(next);nunchuks=std::move(extensions);
+        if(mouse_pid!=mouse_target.pid) {
+          if(mouse_target.process)CloseHandle(mouse_target.process);
+          mouse_target.process=mouse_pid?OpenProcess(SYNCHRONIZE,FALSE,mouse_pid):nullptr;
+          mouse_target.pid=mouse_pid;
+        }
+        mouse_target.aspect=aspect;
       } catch(...) {break;}
     }
     stopping=true;
@@ -138,7 +171,7 @@ int main() {
           {"ir",ir},{"stick",{nc?bounded(nc->js.x,1):0.f,nc?bounded(-nc->js.y,1):0.f}},{"nunchuk_buttons",nc?static_cast<unsigned>(nc->btns&3):0u}});
       }
       const char *status=samples.empty()?"Searching for Wii Remotes. Press 1 + 2 to reconnect, or red SYNC for first pairing.":"Wii Remote connected. All four lights mean unassigned; choose a player in the lobby.";
-      std::cout<<json{{"samples",samples},{"status",status}}.dump()<<std::endl;
+      std::cout<<json{{"samples",samples},{"status",status},{"mouse",mouse_position()}}.dump()<<std::endl;
       emitted=now;
     }
     Sleep(2);

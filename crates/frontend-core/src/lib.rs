@@ -8,6 +8,7 @@ mod graphics;
 pub mod guest_keyboard;
 mod launch;
 mod library;
+pub mod miis;
 pub mod multiplayer;
 mod presets;
 mod remote_compat;

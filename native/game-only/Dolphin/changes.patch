@@ -22,6 +22,37 @@ index 4b1aa8a..dc4a371 100644
  
  // TODO: std::make_shared_for_overwrite requires GCC 12.1+
  // template <typename T>
+diff --git a/Source/Core/Core/HW/WiimoteReal/WiimoteReal.cpp b/Source/Core/Core/HW/WiimoteReal/WiimoteReal.cpp
+index 1c0529c..a0acf75 100644
+--- a/Source/Core/Core/HW/WiimoteReal/WiimoteReal.cpp
++++ b/Source/Core/Core/HW/WiimoteReal/WiimoteReal.cpp
+@@ -1,5 +1,8 @@
+ // Copyright 2010 Dolphin Emulator Project
+ // SPDX-License-Identifier: GPL-2.0-or-later
++#if defined(__LIBRETRO__)
++#include "DolphinLibretro/MouseIR.h"
++#endif
+ 
+ #include "Core/HW/WiimoteReal/WiimoteReal.h"
+ 
+@@ -474,6 +477,17 @@ void Wiimote::Update(const WiimoteEmu::DesiredWiimoteState& target_state)
+   if (rpt.empty())
+     return;
+ 
++#if defined(__LIBRETRO__)
++  // Never mutate the cached hardware report: disabling the override must restore
++  // the remote's own camera, and button/extension/status bytes stay unchanged.
++  Report mouse_report = rpt;
++  if (Libretro::Input::ApplyMouseIR(GetWiimoteDeviceIndex(), mouse_report.data(), mouse_report.size()))
++  {
++    InterruptCallback(mouse_report.front(), mouse_report.data() + REPORT_HID_HEADER_SIZE,
++                      u32(mouse_report.size() - REPORT_HID_HEADER_SIZE));
++    return;
++  }
++#endif
+   InterruptCallback(rpt.front(), rpt.data() + REPORT_HID_HEADER_SIZE,
+                     u32(rpt.size() - REPORT_HID_HEADER_SIZE));
+ }
 diff --git a/Source/Core/Core/IOS/Network/Socket.cpp b/Source/Core/Core/IOS/Network/Socket.cpp
 index feb2579..4e2c010 100644
 --- a/Source/Core/Core/IOS/Network/Socket.cpp
@@ -36,28 +67,109 @@ index feb2579..4e2c010 100644
    constexpr int (*get_errno)() = []() { return errno; };
  #endif
 diff --git a/Source/Core/DolphinLibretro/Input.cpp b/Source/Core/DolphinLibretro/Input.cpp
-index 4ced7bf..b205919 100644
+index 4ced7bf..805f707 100644
 --- a/Source/Core/DolphinLibretro/Input.cpp
 +++ b/Source/Core/DolphinLibretro/Input.cpp
-@@ -1,6 +1,7 @@
+@@ -1,6 +1,13 @@
  #include <algorithm>
  #include <array>
++#include <atomic>
++#include <chrono>
++#include <cstdlib>
++#ifdef _WIN32
++#include <windows.h>
++#endif
  #include <cassert>
 +#include <cmath>
  #include <string_view>
  #include <utility>
  #include <libretro.h>
-@@ -117,6 +118,9 @@ static bool s_sensor_init_pending = false;
+@@ -34,6 +41,8 @@
+ #include "Core/System.h"
+ #include "Core/WiiUtils.h"
+ #include "DolphinLibretro/Input.h"
++#include "DolphinLibretro/MouseIR.h"
++#include "Core/HW/WiimoteCommon/DataReport.h"
+ #include "DolphinLibretro/Common/Globals.h"
+ #include "DolphinLibretro/Common/Options.h"
+ #include "DolphinLibretro/VR.h"
+@@ -117,6 +126,63 @@ static bool s_sensor_init_pending = false;
  static bool sensor_enabled[NUM_CONTROLLERS_FOR_SENSORS][SENSOR_COUNT] = {};
  static bool s_sensor_registered[NUM_CONTROLLERS_FOR_SENSORS] = {};
  static int port_max;
 +static bool s_multiconsole_nunchuk = false;
++static std::atomic<unsigned> s_mouse_ir_player{0};
++static std::atomic<std::uint64_t> s_mouse_ir{0};
++
++static std::uint32_t MouseTime()
++{
++  return static_cast<std::uint32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
++      std::chrono::steady_clock::now().time_since_epoch()).count());
++}
++
++static void UpdateMouseIR()
++{
++  if (!s_mouse_ir_player.load())
++    return;
++  bool visible = false;
++#ifdef _WIN32
++  POINT cursor;
++  RECT bounds;
++  const auto window = GetForegroundWindow();
++  DWORD process = 0;
++  GetWindowThreadProcessId(window, &process);
++  visible = window && process == GetCurrentProcessId() && !IsIconic(window) &&
++      GetCursorPos(&cursor) && ScreenToClient(window, &cursor) &&
++      GetClientRect(window, &bounds) && PtInRect(&bounds, cursor);
++#endif
++  // Frontend callbacks stay on the frontend thread. It scales pointer coordinates to
++  // the game viewport, including letterboxing and fullscreen changes.
++  const int x = input_cb ? input_cb(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_X) : -32768;
++  const int y = input_cb ? input_cb(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_Y) : -32768;
++  visible = visible && x != -32768 && y != -32768;
++  const auto packed = visible ? (std::uint64_t(MouseTime()) << 32) |
++      (std::uint64_t((x + 32767) / 2) << 16) | unsigned((y + 32767) / 2) | 0x80000000u : 0;
++  s_mouse_ir.store(packed);
++}
++
++bool ApplyMouseIR(unsigned port, unsigned char* report, unsigned size)
++{
++  using namespace WiimoteCommon;
++  if (s_mouse_ir_player.load() != port + 1 || size < 2 ||
++      !DataReportBuilder::IsValidMode(InputReportID(report[1])))
++    return false;
++  auto data = MakeDataReportManipulator(InputReportID(report[1]), report + 2);
++  if (size < 2 + data->GetDataSize() || !data->HasIR())
++    return false;
++  const auto packed = s_mouse_ir.load();
++  const bool visible = (packed & 0x80000000u) && MouseTime() - std::uint32_t(packed >> 32) < 250;
++  const auto format = data->GetIRReportFormat();
++  const auto bytes = MouseIR::Encode(format == IRReportFormat::Basic ? 1 :
++      format == IRReportFormat::Extended ? 2 : 3, visible,
++      float((packed >> 16) & 0x7fff) / 32767.f, float(packed & 0x7fff) / 32767.f);
++  if (data->GetIRDataFormatOffset() + data->GetIRDataSize() > bytes.size())
++    return false;
++  std::copy_n(bytes.data() + data->GetIRDataFormatOffset(), data->GetIRDataSize(), data->GetIRDataPtr());
++  return true;
++}
 +double g_nunchuk_pos[NUM_CONTROLLERS_FOR_SENSORS][3] = {};
 +double g_nunchuk_neg[NUM_CONTROLLERS_FOR_SENSORS][3] = {};
  double g_accel_pos[NUM_CONTROLLERS_FOR_SENSORS][3] = {}; // x, y, z
  double g_accel_neg[NUM_CONTROLLERS_FOR_SENSORS][3] = {}; // x, y, z
  double g_gyro_pos[NUM_CONTROLLERS_FOR_SENSORS][3] = {};  // x, y, z
-@@ -659,6 +663,8 @@ void InitSensors()
+@@ -520,6 +586,11 @@ static void RemoveDevicesForPort(unsigned port)
+ 
+ void Init(const WindowSystemInfo& wsi)
+ {
++  s_mouse_ir.store(0);
++  const char* mouse_player = std::getenv("MULTICONSOLE_MOUSE_IR_PLAYER");
++  s_mouse_ir_player.store(mouse_player && mouse_player[0] >= '1' && mouse_player[0] <= '4' &&
++                         mouse_player[1] == '\0' ? mouse_player[0] - '0' : 0);
++  NOTICE_LOG_FMT(WIIMOTE, "MULTICONSOLE_MOUSE_IR_V1 player={}", s_mouse_ir_player.load());
+   if (!environ_cb(RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE, &rumble))
+   {
+     WARN_LOG_FMT(BOOT, "RetroArch does not support RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE.");
+@@ -659,6 +730,8 @@ void InitSensors()
      return;
  
    s_sensor_init_pending = false;
@@ -66,7 +178,16 @@ index 4ced7bf..b205919 100644
  
    // sensors do not apply bluetooth passthrough
    if (Config::Get(Config::MAIN_BLUETOOTH_PASSTHROUGH_ENABLED))
-@@ -732,6 +738,7 @@ void Shutdown()
+@@ -724,6 +797,8 @@ static void RefreshSensors(unsigned port)
+ 
+ void Shutdown()
+ {
++  s_mouse_ir_player.store(0);
++  s_mouse_ir.store(0);
+   if (g_init_wiimotes)
+   {
+     Wiimote::ResetAllWiimotes();
+@@ -732,6 +807,7 @@ void Shutdown()
    }
  
    s_sensor_init_pending = false;
@@ -74,7 +195,7 @@ index 4ced7bf..b205919 100644
  
  #if defined(__LIBUSB__)
    GCAdapter::ResetRumble();
-@@ -791,6 +798,24 @@ void UpdateAccelerometer(unsigned port)
+@@ -791,6 +867,24 @@ void UpdateAccelerometer(unsigned port)
  
    static const float G = 9.80665f;
  
@@ -99,7 +220,15 @@ index 4ced7bf..b205919 100644
    // read raw sensor values
    float ax = sensor_interface.get_sensor_input(port, RETRO_SENSOR_ACCELEROMETER_X) * G;
    float ay = sensor_interface.get_sensor_input(port, RETRO_SENSOR_ACCELEROMETER_Y) * G;
-@@ -1882,6 +1907,28 @@ void retro_set_controller_port_device_wii(unsigned port, unsigned device)
+@@ -907,6 +1001,7 @@ void Update()
+ {
+   if (poll_cb)
+     poll_cb();
++  UpdateMouseIR();
+ #ifdef __ANDROID__
+   /* Android doesn't support input polling on all threads by default
+    * this will force the poll for this frame to happen in the main thread
+@@ -1882,6 +1977,28 @@ void retro_set_controller_port_device_wii(unsigned port, unsigned device)
      wmShake->SetControlExpression(2, bindMouse("R2", devMouse + ":Middle"));  // Wiimote shake Z
    }
  
@@ -128,7 +257,7 @@ index 4ced7bf..b205919 100644
    ControllerEmu::ControlGroup* wmOptions = wm->GetWiimoteGroup(WiimoteGroup::Options);
    ControllerEmu::Attachments* wmExtension =
        (ControllerEmu::Attachments*)wm->GetWiimoteGroup(WiimoteGroup::Attachments);
-@@ -1910,13 +1957,13 @@ void retro_set_controller_port_device_wii(unsigned port, unsigned device)
+@@ -1910,13 +2027,13 @@ void retro_set_controller_port_device_wii(unsigned port, unsigned device)
    switch (device)
    {
    case RETRO_DEVICE_WIIMOTE:
@@ -144,7 +273,7 @@ index 4ced7bf..b205919 100644
      static_cast<ControllerEmu::NumericSetting<bool>*>(wmOptions->numeric_settings[3].get())
        ->SetValue(true);  // Sideways Wiimote
      Config::SetBaseOrCurrent(Config::GetInfoForWiimoteSource(port), WiimoteSource::Emulated);
-@@ -1924,14 +1971,14 @@ void retro_set_controller_port_device_wii(unsigned port, unsigned device)
+@@ -1924,14 +2041,14 @@ void retro_set_controller_port_device_wii(unsigned port, unsigned device)
      break;
  
    case RETRO_DEVICE_WIIMOTE_NC:
@@ -162,7 +291,7 @@ index 4ced7bf..b205919 100644
      WiimoteCommon::OnSourceChanged(port, WiimoteSource::Emulated);
      break;
 diff --git a/Source/Core/DolphinLibretro/Input.h b/Source/Core/DolphinLibretro/Input.h
-index ec40f3c..0225b2a 100644
+index ec40f3c..31ca80e 100644
 --- a/Source/Core/DolphinLibretro/Input.h
 +++ b/Source/Core/DolphinLibretro/Input.h
 @@ -40,6 +40,8 @@ namespace Input
@@ -174,7 +303,16 @@ index ec40f3c..0225b2a 100644
  extern double g_gyro_pos[NUM_CONTROLLERS_FOR_SENSORS][3];
  extern double g_gyro_neg[NUM_CONTROLLERS_FOR_SENSORS][3];
  // Where the VR controller points, as one-sided -1..1 pairs: right, left, down, up.
-@@ -106,6 +108,12 @@ public:
+@@ -58,6 +60,8 @@ void SetVRMotion(unsigned port, const float accel[3], const float gyro[3], const
+ void UpdateAccelerometer(unsigned port);
+ void UpdateGyro(unsigned port);
+ void Update();
++// Only modifies camera bytes in a real remote's input report. Called on the emulation thread.
++bool ApplyMouseIR(unsigned port, unsigned char* report, unsigned size);
+ void Shutdown();
+ void ResetControllers(const WiimoteUpdateFlags& f);
+ void BluetoothPassthroughBind();
+@@ -106,6 +110,12 @@ public:
      AddInput(new ScalarInput("AccelY-", &Libretro::Input::g_accel_neg[m_port][1]));
      AddInput(new ScalarInput("AccelZ+", &Libretro::Input::g_accel_pos[m_port][2]));
      AddInput(new ScalarInput("AccelZ-", &Libretro::Input::g_accel_neg[m_port][2]));
@@ -212,3 +350,63 @@ index 048ee95..4ddc77f 100644
  
  #include <span>
  #include <string>
+diff --git a/Source/Core/DolphinLibretro/MouseIR.h b/Source/Core/DolphinLibretro/MouseIR.h
+new file mode 100644
+--- /dev/null
++++ b/Source/Core/DolphinLibretro/MouseIR.h
+@@ -0,0 +1,55 @@
++// Copyright 2026 MultiConsole contributors
++// SPDX-License-Identifier: GPL-2.0-or-later
++#pragma once
++
++#include <algorithm>
++#include <array>
++#include <cstdint>
++
++namespace Libretro::Input {
++bool ApplyMouseIR(unsigned port, unsigned char* report, unsigned size);
++}
++
++namespace Libretro::MouseIR
++{
++// Coordinates match the remote camera: its image is mirrored horizontally.
++inline std::array<std::array<unsigned, 2>, 2> Points(float x, float y)
++{
++  const unsigned cx = std::clamp<int>(int((1.f - x) * 1023.f), 48, 975);
++  const unsigned cy = std::clamp<int>(int(y * 767.f), 0, 767);
++  return {{{cx - 48, cy}, {cx + 48, cy}}};
++}
++
++// Produce the complete camera payload. Full mode is transmitted in two halves.
++inline std::array<std::uint8_t, 36> Encode(unsigned format, bool visible, float x, float y)
++{
++  std::array<std::uint8_t, 36> data;
++  data.fill(0xff);
++  if (!visible)
++    return data;
++  const auto points = Points(x, y);
++  if (format == 1) // Basic: two objects per five-byte group.
++  {
++    data[0] = points[0][0]; data[1] = points[0][1];
++    data[2] = ((points[0][0] >> 8) << 4) | ((points[0][1] >> 8) << 6) |
++              (points[1][0] >> 8) | ((points[1][1] >> 8) << 2);
++    data[3] = points[1][0]; data[4] = points[1][1];
++  }
++  else // Extended or Full.
++  {
++    const unsigned stride = format == 2 ? 3 : 9;
++    for (unsigned i = 0; i < 2; ++i)
++    {
++      auto* p = data.data() + i * stride;
++      const auto px = points[i][0], py = points[i][1];
++      p[0] = px; p[1] = py; p[2] = 8 | ((px >> 8) << 4) | ((py >> 8) << 6);
++      if (stride == 9)
++      {
++        p[3] = (std::max(px, 4u) - 4) >> 3; p[4] = (std::max(py, 4u) - 4) >> 3;
++        p[5] = std::min(px + 4, 1023u) >> 3; p[6] = std::min(py + 4, 767u) >> 3; p[7] = 0; p[8] = 160;
++      }
++    }
++  }
++  return data;
++}
++}

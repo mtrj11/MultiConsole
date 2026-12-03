@@ -54,6 +54,7 @@ pub struct LanPlay {
     room_start: bool,
     viewer_attempted: bool,
     wii_provider: Option<frontend_core::wii_stream::Provider>,
+    pointer_game_pid: u32,
     pub options: LobbyOptions,
     metadata: HashMap<String, Result<Option<PlayerLimit>>>,
     lobby: Option<LobbyStatus>,
@@ -104,6 +105,7 @@ impl Default for LanPlay {
             room_start: false,
             viewer_attempted: false,
             wii_provider: None,
+            pointer_game_pid: 0,
             options: LobbyOptions::default(),
             metadata: HashMap::new(),
             lobby: None,
@@ -148,6 +150,9 @@ impl Default for LanPlay {
     }
 }
 impl LanPlay {
+    pub fn set_pointer_game(&mut self, pid: u32) {
+        self.pointer_game_pid = pid;
+    }
     pub fn has_unsaved_edits(&self) -> bool {
         self.keyboard_dirty
             || self.lobby_dirty
@@ -587,6 +592,19 @@ impl LanPlay {
             }
         }
         self.poll_guest_room(ctx);
+        if let Some(provider) = &self.wii_provider {
+            let pid = self
+                .guest
+                .as_ref()
+                .filter(|(_, pair, _)| !pair)
+                .map(|(p, _, _)| p.id())
+                .unwrap_or(if self.host.is_some() && game_running {
+                    self.pointer_game_pid
+                } else {
+                    0
+                });
+            provider.set_mouse_window(pid);
+        }
         if self.busy() {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
@@ -1797,7 +1815,7 @@ impl LanPlay {
                 ui.label("Close other Wii emulators before connecting. All four lights mean connected and unassigned; one light marks the assigned player.");
                 ui.label("If a previously paired remote will not reconnect with 1 + 2, remove only that Nintendo remote in Windows Bluetooth settings, then use red SYNC to pair again.");
                 ui.label("DolphinBar: select Mode 4 and press SYNC on the bar and remote. Otherwise use Windows Bluetooth with a powered sensor bar.");
-                ui.label("Each display used for pointing needs a sensor bar. Different PCs can use different adapters.");
+                ui.label("Use a sensor bar or mouse pointing on each PC. Different PCs can use different adapters.");
                 ui.small("Online Wii is experimental. Physical Remote Plus and DolphinBar testing is pending.");
             });
             let mut stop=false;
@@ -1806,6 +1824,9 @@ impl LanPlay {
                 ui.label(provider.status());
                 let snapshot=provider.snapshot();ui.label(snapshot.status);
                 for sample in snapshot.samples {
+                    if provider.mouse_device().as_deref() == Some(&sample.device) && sample.age_ms >= 250 {
+                        ui.small("Mouse pointing is waiting for this remote to reconnect.");
+                    }
                     ui.horizontal_wrapped(|ui|{
                         ui.strong(format!("Remote {}",sample.device.chars().take(8).collect::<String>()));
                         if sample.age_ms>=250 {ui.label("Waiting for input");}
@@ -1817,6 +1838,22 @@ impl LanPlay {
                             if sample.accel_valid { ui.label(format!("Motion: {:.2}, {:.2}, {:.2} g", sample.accel[0], sample.accel[1], sample.accel[2])); }
                         }
                     });
+                    if self.room_endpoint.is_some() || self.host.is_some() {
+                        let mut mouse = provider.mouse_device().as_deref() == Some(&sample.device);
+                        if ui.checkbox(&mut mouse, "Use mouse for pointing").changed() {
+                            provider.set_mouse_device(if mouse {Some(sample.device.clone())} else {None});
+                        }
+                        if mouse {
+                            ui.small("Move the mouse over the game. Buttons and motion stay on this remote. One mouse can point for one player.");
+                            let mut standard = provider.mouse_standard();
+                            ui.horizontal(|ui| {
+                                ui.label("Game picture:");
+                                ui.selectable_value(&mut standard, false, "Widescreen (16:9)");
+                                ui.selectable_value(&mut standard, true, "Standard (4:3)");
+                            });
+                            provider.set_mouse_standard(standard);
+                        }
+                    }
                     ui.indent((&sample.device,"nunchuk"),|ui|{
                         if sample.age_ms>=250 {ui.label("Nunchuk: waiting for controller input");}
                         else if !sample.nunchuk_connected {ui.label("Nunchuk: not attached");}
@@ -2000,7 +2037,7 @@ impl LanPlay {
                 if let Some(t) = &target {
                     t.validate()?;
                 }
-                remote_play::client(&home, &address, None, hd)
+                remote_play::client_with_mouse(&home, &address, None, hd, true)
                     .map(|child| Event::Joined(child, target))
             });
             return;

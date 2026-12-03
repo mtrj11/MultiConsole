@@ -109,12 +109,13 @@ pub fn show(
                 });
             });
         }
+        draft.normalize_mouse_pointer();
         let real = draft.ports.contains(&WiiDevice::RealRemote);
         if real {
             ui.separator();
             ui.label(RichText::new("Physical Wii Remotes").strong());
             ui.checkbox(&mut draft.continuous_scan, "Reconnect Wii Remotes automatically");
-            ui.label("Launch a Wii game, then press SYNC. Set a DolphinBar to Mode 4. Pointing requires a powered sensor bar.");
+            ui.label("Launch a Wii game, then press SYNC. Set a DolphinBar to Mode 4. Use a sensor bar, or enable mouse pointing in Wii Remote setup.");
             ui.label("Plug a Nunchuk into its player’s remote when needed. It connects automatically.");
             ui.colored_label(egui::Color32::LIGHT_YELLOW, "Open Wii Remote setup for connection steps and input tests.");
             ui.hyperlink_to("Real Wii Remote connection guide", "https://dolphin-emu.org/docs/guides/configuring-controllers/#Real_Wii_Remote");

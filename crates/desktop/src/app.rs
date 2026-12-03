@@ -27,6 +27,7 @@ enum Page {
     Settings,
     Controllers,
     LanPlay,
+    Miis,
 }
 
 struct ProfileEditor {
@@ -144,6 +145,7 @@ pub struct App {
     return_to_library: bool,
     updates: crate::updates::Updates,
     console_setup: crate::console_setup::Setup,
+    miis: crate::miis::Miis,
     log: Option<(String, String)>,
     last_log: Option<PathBuf>,
     thumbnails: crate::thumbnails::Thumbnails,
@@ -217,6 +219,7 @@ impl App {
             .map(|p| p.id.clone())
             .unwrap_or_default();
         Self {
+            miis: crate::miis::Miis::default(),
             console_controls: store
                 .as_ref()
                 .map(|s| s.settings.console_controls.clone())
@@ -284,6 +287,7 @@ impl App {
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
+        self.miis.poll();
         if let Some(store) = &mut self.store {
             let old_runtime = store.settings.retroarch.clone();
             self.console_setup.poll(store);
@@ -342,6 +346,7 @@ impl App {
         if let Some(session) = &mut self.session {
             match session.poll() {
                 Ok(Some(status)) => {
+                    self.miis.refresh();
                     let message = if status.success() {
                         format!(
                             "{} closed. Your session log is available below.",
@@ -360,6 +365,8 @@ impl App {
                     self.session_passthrough = false;
                 }
                 Err(error) => {
+                    self.miis.refresh();
+                    self.last_log = Some(session.log_path.clone());
                     self.notice = Some((error, true));
                     self.session = None;
                     self.session_system = None;
@@ -454,7 +461,16 @@ impl App {
     }
 
     fn launch_mode(&mut self, game: Game, lan: bool) {
-        if self.console_setup.busy() {
+        self.launch_config(game, lan, None);
+    }
+
+    fn launch_config(
+        &mut self,
+        game: Game,
+        lan: bool,
+        settings_override: Option<frontend_core::Settings>,
+    ) {
+        if self.console_setup.busy() || self.miis.busy() {
             self.notice = Some((
                 "Wait for console setup to finish, or cancel it, before playing.".into(),
                 true,
@@ -484,14 +500,16 @@ impl App {
         let Some(store) = &mut self.store else {
             return;
         };
+        let effective_settings = settings_override.unwrap_or_else(|| store.settings.clone());
+        let settings = &effective_settings;
         let passthrough = game.system == "wii"
-            && store.settings.wii_controls.enabled
-            && store.settings.wii_controls.bluetooth_passthrough
-            && store.settings.profiles.iter().any(|profile| profile.id == game.profile_id &&
+            && settings.wii_controls.enabled
+            && settings.wii_controls.bluetooth_passthrough
+            && settings.profiles.iter().any(|profile| profile.id == game.profile_id &&
                 matches!(&profile.backend, Backend::Libretro { core_path } if core_path.file_name().is_some_and(|name| name.to_string_lossy().starts_with("dolphin_libretro."))));
-        let active_wii = (game.system == "wii" && store.settings.profiles.iter().any(|profile| profile.id == game.profile_id &&
+        let active_wii = (game.system == "wii" && settings.profiles.iter().any(|profile| profile.id == game.profile_id &&
             matches!(&profile.backend, Backend::Libretro { core_path } if core_path.file_name().is_some_and(|name| name.to_string_lossy().starts_with("dolphin_libretro.")))))
-            .then(|| store.settings.wii_controls.clone());
+            .then(|| settings.wii_controls.clone());
         if game.system == "wii" {
             self.remote_tools.stop();
             if !lan {
@@ -499,8 +517,7 @@ impl App {
             }
         }
         let result = (|| {
-            let profile = store
-                .settings
+            let profile = settings
                 .profiles
                 .iter()
                 .find(|p| p.id == game.profile_id)
@@ -510,7 +527,7 @@ impl App {
             let mut plan = if lan {
                 frontend_core::remote_play::prepare_game_for_lobby(
                     &store.home,
-                    &store.settings,
+                    settings,
                     profile,
                     &game,
                     self.display_height,
@@ -519,7 +536,7 @@ impl App {
             } else {
                 LaunchPlan::prepare_with_display(
                     &store.home,
-                    &store.settings,
+                    settings,
                     profile,
                     &game,
                     self.display_height,
@@ -539,6 +556,7 @@ impl App {
         })();
         match result {
             Ok((session, saved, graphics_note)) => {
+                let mii_warning = session.warning.clone();
                 self.session = Some(session);
                 self.session_system = Some(game.system.clone());
                 self.session_passthrough = passthrough;
@@ -552,6 +570,9 @@ impl App {
                     message.push_str(&format!(" {note}"));
                 }
                 self.notify(saved, &message);
+                if let Some(warning) = mii_warning {
+                    self.notice = Some((format!("Game opened. Mii recovery needs attention: {warning}. Keep the launcher open until the game closes."), true));
+                }
             }
             Err(error) => self.notice = Some((error, true)),
         }
@@ -1174,6 +1195,42 @@ impl App {
             store,
             self.session.is_some() || self.lan_play.busy() || self.native_controls.is_running(),
         );
+        if std::mem::take(&mut self.console_setup.open_miis) {
+            self.miis.refresh();
+            self.page = Page::Miis;
+        }
+        if std::mem::take(&mut self.console_setup.use_wii_module) {
+            if let Some(store) = self.store.as_mut() {
+                let result =
+                    frontend_core::console_install::use_installed_wii(&store.home, &store.settings)
+                        .and_then(|settings| store.commit_settings(settings));
+                self.notice = Some(match result {
+                    Ok(()) => ("Wii module selected.".into(), false),
+                    Err(error) => (error, true),
+                });
+            }
+        }
+    }
+
+    fn miis_page(&mut self, ui: &mut egui::Ui) {
+        if ui.button("← Consoles").clicked() {
+            self.page = Page::Profiles;
+        }
+        let Some(store) = &self.store else {
+            return;
+        };
+        let game = self.miis.show(
+            ui,
+            store,
+            self.session.is_some()
+                || self.lan_play.busy()
+                || self.native_controls.is_running()
+                || self.console_setup.busy(),
+        );
+        if let Some((game, keyboard)) = game {
+            let settings = frontend_core::miis::channel_settings(&store.settings, keyboard);
+            self.launch_config(game, false, Some(settings));
+        }
     }
 
     fn safe_to_update(&self) -> bool {
@@ -1181,6 +1238,7 @@ impl App {
             return false;
         };
         !self.console_setup.busy()
+            && !self.miis.editing()
             && !self.artwork.busy()
             && self.session.is_none()
             && !self.native_controls.is_running()
@@ -1969,6 +2027,13 @@ impl eframe::App for App {
         self.lan_play.shutdown();
     }
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.miis.busy() && ctx.input(|input| input.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.notice = Some((
+                "Wait for the Mii file check to finish before closing.".into(),
+                false,
+            ));
+        }
         self.native_controls.poll();
         if self.native_controls.is_running() {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
@@ -2047,6 +2112,8 @@ impl eframe::App for App {
             self.controls_editor.stop_test();
             self.remote_tools.stop();
         }
+        self.lan_play
+            .set_pointer_game(self.session.as_ref().map(|s| s.id()).unwrap_or(0));
         self.lan_play.poll(self.session.is_some(), ctx);
         egui::TopBottomPanel::bottom("status")
             .frame(egui::Frame::new().fill(PANEL).inner_margin(12))
@@ -2151,6 +2218,7 @@ impl eframe::App for App {
                 match self.page {
                     Page::Library => self.library_page(ui),
                     Page::Profiles => self.profiles_page(ui),
+                    Page::Miis => self.miis_page(ui),
                     Page::Settings => self.settings_page(ui),
                     Page::Controllers if self.updates.downloading() => { ui.label("Downloading update. Controller setup will be available when it finishes."); },
                     Page::Controllers => self.controllers_page(ui),

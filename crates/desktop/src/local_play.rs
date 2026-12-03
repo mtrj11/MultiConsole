@@ -606,6 +606,7 @@ impl LocalPlay {
     }
 
     fn update_wii_port(wii: &mut WiiControls, index: usize) {
+        wii.normalize_mouse_pointer();
         wii.enabled = true;
         wii.continuous_scan = true;
         if index == 0 {

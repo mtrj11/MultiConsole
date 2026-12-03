@@ -140,8 +140,10 @@ fn online_wii_launch_routes_four_sensor_ports_without_overwriting_local_setup() 
     let rom = home.join("game.iso");
     fs::write(&rom, "fixture").unwrap();
     let game = import_paths(&[rom], &profile).unwrap().games.remove(0);
-    let settings_before = serde_json::to_string(&settings).unwrap();
     LaunchPlan::prepare(home, &settings, &profile, &game).unwrap();
+    settings.wii_controls.enable_real_remotes(2).unwrap();
+    settings.wii_controls.mouse_pointer_player = Some(2);
+    let settings_before = serde_json::to_string(&settings).unwrap();
     let base = fs::read(home.join("retroarch.cfg")).unwrap();
     for players in 2..=4 {
         let options = LobbyOptions {

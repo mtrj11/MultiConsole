@@ -50,6 +50,25 @@ foreach($spec in $sources) {
         $paths+=@(git -c core.quotepath=false -C $gnulib ls-files | ForEach-Object {$prefix+$_})
         if($LASTEXITCODE -ne 0) { throw 'Cannot list gnulib source.' }
     }
+    # Include only the explicit project overlays, never arbitrary untracked
+    # upstream files. New headers are not present in the upstream Git index.
+    $overlayName = switch($name) {
+        'dolphin-nunchuk-source' { 'Dolphin' }
+        'sunshine-game-only-source' { 'Sunshine' }
+        'retroarch-game-only-source' { 'RetroArch' }
+        default { $null }
+    }
+    if($overlayName) {
+        $overlay = Join-Path $project ('native/game-only/'+$overlayName)
+        foreach($file in Get-ChildItem -LiteralPath $overlay -File -Recurse) {
+            $relative = $file.FullName.Substring($overlay.Length+1).Replace('\','/')
+            if($file.Name -eq 'changes.patch') { continue }
+            $builtSource = Join-Path $source $relative
+            if(-not (Test-Path -LiteralPath $builtSource -PathType Leaf)) { throw "Missing applied overlay: $overlayName/$relative" }
+            if((Get-FileHash -LiteralPath $builtSource).Hash -ine (Get-FileHash -LiteralPath $file.FullName).Hash) { throw "Source overlay differs from build: $overlayName/$relative" }
+            $paths += $relative
+        }
+    }
     $paths=@($paths | Where-Object { Test-Path -LiteralPath (Join-Path $source $_) -PathType Leaf } | Sort-Object -Unique)
     foreach($path in $paths) {
         if((Get-Item -LiteralPath (Join-Path $source $path) -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Linked source rejected: $path" }

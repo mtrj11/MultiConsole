@@ -1,5 +1,11 @@
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
+#include <cstdlib>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 #include <cassert>
 #include <cmath>
 #include <string_view>
@@ -35,6 +41,8 @@
 #include "Core/System.h"
 #include "Core/WiiUtils.h"
 #include "DolphinLibretro/Input.h"
+#include "DolphinLibretro/MouseIR.h"
+#include "Core/HW/WiimoteCommon/DataReport.h"
 #include "DolphinLibretro/Common/Globals.h"
 #include "DolphinLibretro/Common/Options.h"
 #include "DolphinLibretro/VR.h"
@@ -119,6 +127,60 @@ static bool sensor_enabled[NUM_CONTROLLERS_FOR_SENSORS][SENSOR_COUNT] = {};
 static bool s_sensor_registered[NUM_CONTROLLERS_FOR_SENSORS] = {};
 static int port_max;
 static bool s_multiconsole_nunchuk = false;
+static std::atomic<unsigned> s_mouse_ir_player{0};
+static std::atomic<std::uint64_t> s_mouse_ir{0};
+
+static std::uint32_t MouseTime()
+{
+  return static_cast<std::uint32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
+static void UpdateMouseIR()
+{
+  if (!s_mouse_ir_player.load())
+    return;
+  bool visible = false;
+#ifdef _WIN32
+  POINT cursor;
+  RECT bounds;
+  const auto window = GetForegroundWindow();
+  DWORD process = 0;
+  GetWindowThreadProcessId(window, &process);
+  visible = window && process == GetCurrentProcessId() && !IsIconic(window) &&
+      GetCursorPos(&cursor) && ScreenToClient(window, &cursor) &&
+      GetClientRect(window, &bounds) && PtInRect(&bounds, cursor);
+#endif
+  // Frontend callbacks stay on the frontend thread. It scales pointer coordinates to
+  // the game viewport, including letterboxing and fullscreen changes.
+  const int x = input_cb ? input_cb(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_X) : -32768;
+  const int y = input_cb ? input_cb(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_Y) : -32768;
+  visible = visible && x != -32768 && y != -32768;
+  const auto packed = visible ? (std::uint64_t(MouseTime()) << 32) |
+      (std::uint64_t((x + 32767) / 2) << 16) | unsigned((y + 32767) / 2) | 0x80000000u : 0;
+  s_mouse_ir.store(packed);
+}
+
+bool ApplyMouseIR(unsigned port, unsigned char* report, unsigned size)
+{
+  using namespace WiimoteCommon;
+  if (s_mouse_ir_player.load() != port + 1 || size < 2 ||
+      !DataReportBuilder::IsValidMode(InputReportID(report[1])))
+    return false;
+  auto data = MakeDataReportManipulator(InputReportID(report[1]), report + 2);
+  if (size < 2 + data->GetDataSize() || !data->HasIR())
+    return false;
+  const auto packed = s_mouse_ir.load();
+  const bool visible = (packed & 0x80000000u) && MouseTime() - std::uint32_t(packed >> 32) < 250;
+  const auto format = data->GetIRReportFormat();
+  const auto bytes = MouseIR::Encode(format == IRReportFormat::Basic ? 1 :
+      format == IRReportFormat::Extended ? 2 : 3, visible,
+      float((packed >> 16) & 0x7fff) / 32767.f, float(packed & 0x7fff) / 32767.f);
+  if (data->GetIRDataFormatOffset() + data->GetIRDataSize() > bytes.size())
+    return false;
+  std::copy_n(bytes.data() + data->GetIRDataFormatOffset(), data->GetIRDataSize(), data->GetIRDataPtr());
+  return true;
+}
 double g_nunchuk_pos[NUM_CONTROLLERS_FOR_SENSORS][3] = {};
 double g_nunchuk_neg[NUM_CONTROLLERS_FOR_SENSORS][3] = {};
 double g_accel_pos[NUM_CONTROLLERS_FOR_SENSORS][3] = {}; // x, y, z
@@ -524,6 +586,11 @@ static void RemoveDevicesForPort(unsigned port)
 
 void Init(const WindowSystemInfo& wsi)
 {
+  s_mouse_ir.store(0);
+  const char* mouse_player = std::getenv("MULTICONSOLE_MOUSE_IR_PLAYER");
+  s_mouse_ir_player.store(mouse_player && mouse_player[0] >= '1' && mouse_player[0] <= '4' &&
+                         mouse_player[1] == '\0' ? mouse_player[0] - '0' : 0);
+  NOTICE_LOG_FMT(WIIMOTE, "MULTICONSOLE_MOUSE_IR_V1 player={}", s_mouse_ir_player.load());
   if (!environ_cb(RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE, &rumble))
   {
     WARN_LOG_FMT(BOOT, "RetroArch does not support RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE.");
@@ -730,6 +797,8 @@ static void RefreshSensors(unsigned port)
 
 void Shutdown()
 {
+  s_mouse_ir_player.store(0);
+  s_mouse_ir.store(0);
   if (g_init_wiimotes)
   {
     Wiimote::ResetAllWiimotes();
@@ -932,6 +1001,7 @@ void Update()
 {
   if (poll_cb)
     poll_cb();
+  UpdateMouseIR();
 #ifdef __ANDROID__
   /* Android doesn't support input polling on all threads by default
    * this will force the poll for this frame to happen in the main thread

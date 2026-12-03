@@ -184,6 +184,8 @@ pub struct WiiControls {
     pub ports: [WiiDevice; 4],
     pub continuous_scan: bool,
     pub sensor_bar_top: bool,
+    /// One-based real Wii Remote player whose camera is replaced by the mouse.
+    pub mouse_pointer_player: Option<u8>,
     /// 0 = relative right stick, 1 = absolute right stick, 2 = mouse.
     pub pointer_mode: u8,
     pub pointer_offset: i16,
@@ -209,6 +211,7 @@ impl Default for WiiControls {
             ],
             continuous_scan: true,
             sensor_bar_top: false,
+            mouse_pointer_player: None,
             pointer_mode: 2,
             pointer_offset: 0,
             pointer_yaw: 25,
@@ -226,6 +229,16 @@ impl Default for WiiControls {
     }
 }
 impl WiiControls {
+    pub fn normalize_mouse_pointer(&mut self) {
+        if self.bluetooth_passthrough
+            || self.mouse_pointer_player.is_some_and(|p| {
+                !(1..=4).contains(&p)
+                    || self.ports[usize::from(p.saturating_sub(1)).min(3)] != WiiDevice::RealRemote
+            })
+        {
+            self.mouse_pointer_player = None;
+        }
+    }
     /// Preserve mapping/calibration preferences while selecting real multiplayer
     /// slots. No Bluetooth changes occur until Dolphin scans during a game.
     pub fn enable_real_remotes(&mut self, players: usize) -> Result<()> {
@@ -244,10 +257,17 @@ impl WiiControls {
                 WiiDevice::Disconnected
             }
         });
+        if self
+            .mouse_pointer_player
+            .is_some_and(|p| usize::from(p) > players)
+        {
+            self.mouse_pointer_player = None;
+        }
         Ok(())
     }
 
     pub fn enable_bluetooth_passthrough(&mut self) {
+        self.mouse_pointer_player = None;
         self.enabled = true;
         self.bluetooth_passthrough = true;
         self.continuous_scan = false;
@@ -273,6 +293,16 @@ impl WiiControls {
     }
 
     pub fn validate(&self) -> Result<()> {
+        if let Some(player) = self.mouse_pointer_player {
+            if self.bluetooth_passthrough
+                || !(1..=4).contains(&player)
+                || self.ports[usize::from(player.saturating_sub(1)).min(3)] != WiiDevice::RealRemote
+            {
+                return Err(
+                    "Mouse pointing needs a Real Wii Remote slot with Standard Bluetooth.".into(),
+                );
+            }
+        }
         if self.bluetooth_passthrough
             && (self.keyboard_enabled
                 || self.keyboard_motion

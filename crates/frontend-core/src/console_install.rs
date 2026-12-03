@@ -25,6 +25,8 @@ pub struct Package {
     #[serde(default)]
     pub release_asset: Option<String>,
     #[serde(default)]
+    pub release_tag: Option<String>,
+    #[serde(default)]
     pub portable: Option<String>,
     #[serde(default)]
     pub firmware: Option<String>,
@@ -81,6 +83,32 @@ fn package_ready(home: &Path, package: &Package) -> bool {
             .is_ok_and(|s| s.trim() == package.sha256)
 }
 
+pub fn current(home: &Path, system: &str) -> bool {
+    plan(&[system.to_owned()]).is_ok_and(|packages| packages.iter().all(|p| package_ready(home, p)))
+}
+
+/// Select an explicitly installed Wii module without overwriting an external core.
+pub fn use_installed_wii(home: &Path, settings: &Settings) -> Result<Settings> {
+    let package = catalog()
+        .packages
+        .iter()
+        .find(|p| p.id == "dolphin-mouse-v1")
+        .ok_or("Wii module unavailable")?;
+    if !package_ready(home, package) {
+        return Err("Install the Wii module first.".into());
+    }
+    let mut result = settings.clone();
+    let profile = result
+        .profiles
+        .iter_mut()
+        .find(|p| p.id == "wii-dolphin")
+        .ok_or("Wii profile unavailable")?;
+    profile.backend = Backend::Libretro {
+        core_path: package_root(home, package).join(&package.entry),
+    };
+    Ok(result)
+}
+
 /// Returns only after every selected component and firmware asset has passed its scan.
 /// Settings publication is separate, so a failed install cannot replace active profiles.
 pub fn install(
@@ -91,6 +119,57 @@ pub fn install(
     progress: impl Fn(&str),
 ) -> Result<()> {
     let packages = plan(systems)?;
+    install_packages(home, firmware, packages, control, &progress)?;
+    if systems.iter().any(|s| s == "wii") {
+        install_mii_copy(home, control, &progress)?;
+    }
+    control.check()?;
+    progress("Checking Windows runtime…");
+    prerequisites(home)?;
+    control.check()?;
+    Ok(())
+}
+
+/// Add the channel to an existing Wii setup without reinstalling its emulator.
+pub fn install_mii_channel(
+    home: &Path,
+    control: &ImportControl,
+    progress: impl Fn(&str),
+) -> Result<()> {
+    let package = catalog()
+        .packages
+        .iter()
+        .find(|p| p.id == "wii-miis")
+        .ok_or("Mii Channel package is missing")?;
+    install_packages(
+        home,
+        &home.join("firmware"),
+        vec![package],
+        control,
+        &progress,
+    )?;
+    install_mii_copy(home, control, &progress)
+}
+fn install_mii_copy(home: &Path, control: &ImportControl, progress: &impl Fn(&str)) -> Result<()> {
+    control.check()?;
+    if crate::miis::channel_game(home, "wii-dolphin").is_ok() {
+        return Ok(());
+    }
+    let package = catalog()
+        .packages
+        .iter()
+        .find(|p| p.id == "wii-miis")
+        .ok_or("Mii Channel package is missing")?;
+    progress("Setting up Mii Channel…");
+    crate::miis::install_channel(home, &package_root(home, package).join(&package.entry))
+}
+fn install_packages(
+    home: &Path,
+    firmware: &Path,
+    packages: Vec<&Package>,
+    control: &ImportControl,
+    progress: &impl Fn(&str),
+) -> Result<()> {
     archive_import::plain_ancestors(&root(home))?;
     fs::create_dir_all(root(home).join("downloads")).map_err(|e| e.to_string())?;
     // One installer per app home, including across launcher processes.
@@ -156,9 +235,6 @@ pub fn install(
         }
     }
     control.check()?;
-    progress("Checking Windows runtime…");
-    prerequisites(home)?;
-    control.check()?;
     Ok(())
 }
 
@@ -208,7 +284,11 @@ fn download(
     let mut staged = tempfile::NamedTempFile::new_in(destination.parent().unwrap())
         .map_err(|e| e.to_string())?;
     if let Some(asset) = &package.release_asset {
-        let bytes = crate::updates::console_asset(home, &catalog().release, asset)?;
+        let bytes = crate::updates::console_asset(
+            home,
+            package.release_tag.as_deref().unwrap_or(&catalog().release),
+            asset,
+        )?;
         staged.write_all(&bytes).map_err(|e| e.to_string())?;
     } else {
         let mut response = reqwest::blocking::Client::builder()
@@ -443,7 +523,11 @@ pub fn configured(home: &Path, settings: &Settings, systems: &[String]) -> Resul
                 Backend::Standalone { executable, .. } => executable,
                 Backend::Libretro { core_path } => core_path,
             };
-            if !current_path.is_file() {
+            let old_managed_dolphin = preset.system == "wii" || preset.system == "gamecube";
+            let old_managed_dolphin = old_managed_dolphin
+                && crate::launch::native_path(current_path)
+                    == crate::launch::native_path(&root(home).join("dolphin/dolphin_libretro.dll"));
+            if !current_path.is_file() || old_managed_dolphin {
                 let installed_path = match profile.backend {
                     Backend::Standalone { executable, .. } => executable,
                     Backend::Libretro { core_path } => core_path,
@@ -535,6 +619,42 @@ mod tests {
     }
 
     #[test]
+    fn wii_update_migrates_managed_core_but_external_core_requires_selection() {
+        let dir = tempfile::tempdir().unwrap();
+        installed_fixture(dir.path(), "wii");
+        let mut settings = Settings::new(dir.path());
+        let old = root(dir.path()).join("dolphin/dolphin_libretro.dll");
+        fs::create_dir_all(old.parent().unwrap()).unwrap();
+        fs::write(&old, b"original").unwrap();
+        settings
+            .profiles
+            .iter_mut()
+            .find(|p| p.id == "wii-dolphin")
+            .unwrap()
+            .backend = Backend::Libretro {
+            core_path: old.clone(),
+        };
+        let updated = configured(dir.path(), &settings, &["wii".into()]).unwrap();
+        assert_ne!(updated.profiles, settings.profiles);
+        assert_eq!(fs::read(&old).unwrap(), b"original");
+        let custom = dir.path().join("custom.dll");
+        fs::write(&custom, b"custom").unwrap();
+        settings
+            .profiles
+            .iter_mut()
+            .find(|p| p.id == "wii-dolphin")
+            .unwrap()
+            .backend = Backend::Libretro {
+            core_path: custom.clone(),
+        };
+        let updated = configured(dir.path(), &settings, &["wii".into()]).unwrap();
+        assert_eq!(updated.profiles, settings.profiles);
+        let selected = use_installed_wii(dir.path(), &settings).unwrap();
+        assert_ne!(selected.profiles, settings.profiles);
+        assert_eq!(fs::read(custom).unwrap(), b"custom");
+    }
+
+    #[test]
     fn installing_preserves_existing_profile_and_only_fills_a_missing_path() {
         let dir = tempfile::tempdir().unwrap();
         installed_fixture(dir.path(), "ps2");
@@ -607,6 +727,36 @@ mod tests {
         assert!(extract(&archive, &stage, None, &ImportControl::default()).is_err());
         assert!(!dir.path().join("outside.exe").exists());
         assert_eq!(fs::read_dir(stage).unwrap().count(), 0);
+    }
+
+    #[test]
+    #[ignore = "Installs the locally built Wii pointer core with real Defender scans; set MULTICONSOLE_MOUSE_CORE_ZIP"]
+    fn pointer_core_installs_beside_existing_module() {
+        let archive = std::env::var_os("MULTICONSOLE_MOUSE_CORE_ZIP").expect("core ZIP");
+        let home = tempfile::tempdir().unwrap();
+        let previous = root(home.path()).join("dolphin/dolphin_libretro.dll");
+        fs::create_dir_all(previous.parent().unwrap()).unwrap();
+        fs::write(&previous, b"previous core preserved").unwrap();
+        let package = catalog()
+            .packages
+            .iter()
+            .find(|p| p.id == "dolphin-mouse-v1")
+            .unwrap();
+        let downloads = root(home.path()).join("downloads");
+        fs::create_dir_all(&downloads).unwrap();
+        fs::copy(archive, downloads.join(format!("{}.archive", package.id))).unwrap();
+        for _ in 0..2 {
+            install_packages(
+                home.path(),
+                &home.path().join("firmware"),
+                vec![package],
+                &ImportControl::default(),
+                &|_| {},
+            )
+            .unwrap();
+            assert!(package_ready(home.path(), package));
+            assert_eq!(fs::read(&previous).unwrap(), b"previous core preserved");
+        }
     }
 
     #[cfg(windows)]

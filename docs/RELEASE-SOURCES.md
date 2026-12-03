@@ -25,7 +25,7 @@ The inventory below identifies matching sources for optional binary components a
 | Moonlight 6.2.0 | `moonlight-source.zip`; moonlight-stream/moonlight-qt `de2467e433821664cdd2224aad8c89a625be1ad9`; submodules included |
 | RetroArch 1.22.2 | `retroarch-game-only-source.zip`; libretro/RetroArch `69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576`, with retained modifications |
 | Sunshine 2026.914.233613 | `sunshine-game-only-source.zip`; SunshineStream/Sunshine `63d35f702ee9e362e43263742981836ec0710384`, with retained modifications and submodules |
-| Dolphin libretro | `dolphin-nunchuk-source.zip`; libretro/dolphin `e0f0bfec5003270c6252a51d1eae6e6bbec6c3ed`, with online input modifications and submodules |
+| Dolphin libretro | `dolphin-nunchuk-source.zip`; libretro/dolphin `e0f0bfec5003270c6252a51d1eae6e6bbec6c3ed`, with online input, local mouse pointing, explicit overlay headers and submodules |
 | Wii input helper | `native/wii-input`, including nlohmann/json 3.11.3 under `third-party` (MIT); WiiUse `e769bd73860a4f941bd110ebae5a790f968b71e3`, with retained modifications |
 | 7-Zip 26.06 | `7z2606-src.tar.xz`; official ip7z/7zip release; SHA256 `a4e374c8f864f51df48c2cfd0e1413ec3b2ea030deae852d6a655402ebb61ac4` |
 
@@ -34,8 +34,8 @@ Mupen's upstream tree contains a gnulib gitlink without a `.gitmodules` URL;
 the source ZIP includes coreutils/gnulib `e54b645fc6b8422562327443bda575c65d931fbd`
 at `mupen64plus-rsp-paraLLEl/lightning/gnulib`.
 
-The source ZIPs contain tracked working-tree files, not `.git` folders or build
-caches. Full licenses and notices are retained in those trees. The custom runtime
+The source ZIPs contain tracked working-tree files and the matching project
+overlays, without `.git` folders or build caches. Full licenses and notices are retained in those trees. The custom runtime
 also includes a `licenses` directory. Controller model credits and per-model
 Creative Commons licenses (including BY-NC and BY-SA) are in
 `resources/controller-guides/REFERENCES.md` and the package's `CONTROLLER CREDITS.md`.

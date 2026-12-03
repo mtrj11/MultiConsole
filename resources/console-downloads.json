@@ -22,11 +22,12 @@
       "release_asset": "mgba_libretro.dll.zip"
     },
     {
-      "id": "dolphin",
+      "id": "dolphin-mouse-v1",
       "url": "",
-      "sha256": "9a69fe13d0a9c14fa953860ad5a6a1a14975dd6e532a1c41f763b2608aa5bf24",
+      "sha256": "bcacc42af30e8860a2e0e67b2bfdbcfed4117dbec3a526bd1b0ad48169cc93ec",
       "entry": "dolphin_libretro.dll",
-      "release_asset": "dolphin_libretro.dll.zip"
+      "release_asset": "dolphin-mouse-v1.zip",
+      "release_tag": "v1.0.1"
     },
     {
       "id": "mednafen_psx_hw",
@@ -48,6 +49,14 @@
       "sha256": "04211bd6f8600b8e3c29711d72fcdb57bbcbb53e86343ad4198dcf6b3b274180",
       "entry": "dolphin-emu/Sys/GC/font_western.bin",
       "firmware": "dolphin-emu"
+    },
+    {
+      "id": "wii-miis",
+      "url": "",
+      "sha256": "3cb7a59adcbb2871feaf989d908de17b5c79d11fce67e57f2f824582ee56cbd8",
+      "entry": "Mii Channel (World) (v6) (Channel).wad",
+      "release_asset": "mii-channel-v6.zip",
+      "release_tag": "v1.0.1"
     },
     {
       "id": "ppsspp-assets",
@@ -135,7 +144,7 @@
       "system": "gamecube",
       "components": [
         "retroarch",
-        "dolphin",
+        "dolphin-mouse-v1",
         "dolphin-assets"
       ],
       "requirement": "No BIOS needed."
@@ -144,10 +153,11 @@
       "system": "wii",
       "components": [
         "retroarch",
-        "dolphin",
-        "dolphin-assets"
+        "dolphin-mouse-v1",
+        "dolphin-assets",
+        "wii-miis"
       ],
-      "requirement": "No BIOS needed."
+      "requirement": "Includes Mii Channel for creating and editing Miis. No BIOS needed."
     },
     {
       "system": "wiiu",

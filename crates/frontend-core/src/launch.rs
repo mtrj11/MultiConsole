@@ -17,6 +17,8 @@ pub struct LaunchPlan {
     pub graphics_note: Option<String>,
     pub game_input_token: Option<String>,
     pub wii_input_mask: u8,
+    mouse_pointer_player: Option<u8>,
+    mii_home: Option<PathBuf>,
 }
 
 fn absolute_file(path: &Path, label: &str) -> Result<PathBuf> {
@@ -24,6 +26,26 @@ fn absolute_file(path: &Path, label: &str) -> Result<PathBuf> {
         return Err(format!("{label} not found: {}", path.display()));
     }
     fs::canonicalize(path).map_err(|e| e.to_string())
+}
+
+fn core_supports_mouse_ir(path: &Path) -> Result<bool> {
+    use std::io::Read;
+    let mut file = File::open(path).map_err(|e| e.to_string())?;
+    let marker = b"MULTICONSOLE_MOUSE_IR_V1";
+    let mut buffer = vec![0u8; 65536 + marker.len()];
+    let mut carry = 0;
+    loop {
+        let count = file.read(&mut buffer[carry..]).map_err(|e| e.to_string())?;
+        if count == 0 {
+            return Ok(false);
+        }
+        let end = carry + count;
+        if buffer[..end].windows(marker.len()).any(|s| s == marker) {
+            return Ok(true);
+        }
+        carry = marker.len().saturating_sub(1).min(end);
+        buffer.copy_within(end - carry..end, 0);
+    }
 }
 
 /// RetroArch config parser uses quoted strings; normalize Windows separators.
@@ -210,6 +232,7 @@ impl LaunchPlan {
         }
         let log_path = log_dir.join(format!("{}.log", game.id));
         let mut graphics_note = None;
+        let mut mouse_pointer_player = None;
         let (executable, args) = match &profile.backend {
             Backend::Libretro { core_path } => {
                 let mut shader = None;
@@ -257,6 +280,9 @@ impl LaunchPlan {
                     && core.file_name().is_some_and(|name| {
                         name.to_string_lossy().starts_with("dolphin_libretro.")
                     });
+                if managed_wii && rom == crate::miis::channel_path(&home) {
+                    config += "input_driver = \"sdl2\"\npause_nonactive = \"false\"\n";
+                }
                 // RetroArch keeps the first duplicate entry within a config.
                 // Emit only the effective keyboard profile, never competing keys.
                 if settings.keyboard_controls.enabled
@@ -266,6 +292,16 @@ impl LaunchPlan {
                 }
                 let mut managed_options = None;
                 if managed_wii {
+                    settings.wii_controls.validate()?;
+                    mouse_pointer_player = settings.wii_controls.mouse_pointer_player;
+                    if mouse_pointer_player.is_some() {
+                        if !core_supports_mouse_ir(&core)? {
+                            return Err("This Wii module needs an update for mouse pointing with a real remote. Update Wii in Consoles, then choose Use installed Wii module if shown. You can also turn off mouse pointing in Controls → Wii.".into());
+                        }
+                        config.push_str(
+                            "input_driver = \"sdl2\"\ninput_auto_mouse_grab = \"false\"\n",
+                        );
+                    }
                     let options_path = home.join("wii-controller-core-options.cfg");
                     crate::controllers::backup_dolphin_input(&save_dir)?;
                     let base_text = read_optional_config(&base_config)?;
@@ -554,6 +590,9 @@ impl LaunchPlan {
             graphics_note,
             game_input_token: None,
             wii_input_mask: 0,
+            mouse_pointer_player,
+            mii_home: (game.system == "wii" && matches!(&profile.backend, Backend::Libretro { core_path } if core_path.file_name().is_some_and(|n| n.to_string_lossy().starts_with("dolphin_libretro."))))
+                .then_some(home),
         })
     }
 
@@ -562,6 +601,12 @@ impl LaunchPlan {
         command.args(&self.args).current_dir(&self.working_dir);
         command.env_remove("MULTICONSOLE_GAME_INPUT_PIPE");
         command.env_remove("MULTICONSOLE_WII_MASK");
+        command.env_remove("MULTICONSOLE_MOUSE_IR_PLAYER");
+        if self.game_input_token.is_none() {
+            if let Some(player) = self.mouse_pointer_player {
+                command.env("MULTICONSOLE_MOUSE_IR_PLAYER", player.to_string());
+            }
+        }
         if let Some(token) = &self.game_input_token {
             command.env("MULTICONSOLE_GAME_INPUT_PIPE", token);
             if self.wii_input_mask != 0 {
@@ -600,13 +645,30 @@ impl LaunchPlan {
         )
         .map_err(|e| e.to_string())?;
         let stderr = log.try_clone().map_err(|e| e.to_string())?;
-        let mut child = self
+        let miis = self
+            .mii_home
+            .as_ref()
+            .map(|home| crate::miis::Lease::begin(home, &self.save_dir, &self.executable))
+            .transpose()?
+            .flatten();
+        let spawned = self
             .command()
             .stdin(Stdio::null())
             .stdout(log)
             .stderr(stderr)
-            .spawn()
-            .map_err(|e| format!("Could not start {}: {e}", self.executable.display()))?;
+            .spawn();
+        let mut child = match spawned {
+            Ok(child) => child,
+            Err(error) => {
+                if let Some(miis) = miis {
+                    miis.abort()?;
+                }
+                return Err(format!(
+                    "Could not start {}: {error}",
+                    self.executable.display()
+                ));
+            }
+        };
         let mut game_creation_time = None;
         if self.game_input_token.is_some() && matches!(child.try_wait(), Ok(None)) {
             game_creation_time = crate::remote_play::game_creation_time(child.id()).ok();
@@ -614,13 +676,17 @@ impl LaunchPlan {
                 game_creation_time = None;
             }
         }
-        Ok(Session {
+        let mut session = Session {
             child,
             title,
             log_path: self.log_path.clone(),
             game_input_token: self.game_input_token.clone(),
             game_creation_time,
-        })
+            miis,
+            warning: None,
+        };
+        session.track_miis();
+        Ok(session)
     }
 }
 
@@ -630,14 +696,35 @@ pub struct Session {
     pub log_path: PathBuf,
     pub game_input_token: Option<String>,
     pub game_creation_time: Option<String>,
+    miis: Option<crate::miis::Lease>,
+    pub warning: Option<String>,
 }
 
 impl Session {
+    fn track_miis(&mut self) {
+        // Always retain the child even if recovery metadata can't be saved.
+        self.warning = self
+            .miis
+            .as_ref()
+            .and_then(|miis| miis.started(self.child.id()).err());
+    }
     pub fn poll(&mut self) -> Result<Option<ExitStatus>> {
-        self.child.try_wait().map_err(|e| e.to_string())
+        let status = self.child.try_wait().map_err(|e| e.to_string())?;
+        if status.is_some() {
+            if let Some(miis) = &self.miis {
+                miis.finish()?;
+            }
+            self.miis = None;
+        }
+        Ok(status)
     }
     pub fn wait(&mut self) -> Result<ExitStatus> {
-        self.child.wait().map_err(|e| e.to_string())
+        let status = self.child.wait().map_err(|e| e.to_string())?;
+        if let Some(miis) = &self.miis {
+            miis.finish()?;
+        }
+        self.miis = None;
+        Ok(status)
     }
     pub fn id(&self) -> u32 {
         self.child.id()
@@ -646,3 +733,49 @@ impl Session {
 
 // Deliberately do not kill the emulator when the frontend closes. Normal emulator
 // exit flushes saves; a forced process kill can lose game progress.
+
+#[cfg(all(test, windows))]
+mod mii_lifecycle_tests {
+    use super::*;
+    #[test]
+    fn failed_mii_recording_keeps_the_live_child_tracked() {
+        use std::os::windows::process::CommandExt;
+        let home = tempfile::tempdir().unwrap();
+        fs::create_dir(home.path().join("wii-miis")).unwrap();
+        fs::write(home.path().join("wii-miis/enabled"), b"1").unwrap();
+        let lease = crate::miis::Lease::begin(
+            home.path(),
+            &home.path().join("saves/0123456789abcdef"),
+            Path::new("powershell.exe"),
+        )
+        .unwrap();
+        let journal = home.path().join("wii-miis/session.json");
+        let record = fs::read(&journal).unwrap();
+        fs::remove_file(&journal).unwrap();
+        fs::create_dir(&journal).unwrap();
+        let child = Command::new("powershell.exe")
+            .creation_flags(0x08000000)
+            .args(["-NoProfile", "-Command", "Start-Sleep -Seconds 30"])
+            .spawn()
+            .unwrap();
+        let id = child.id();
+        let mut session = Session {
+            child,
+            title: "Mii lifecycle test".into(),
+            log_path: home.path().join("test.log"),
+            game_input_token: None,
+            game_creation_time: None,
+            miis: lease,
+            warning: None,
+        };
+        session.track_miis();
+        assert!(session.warning.is_some());
+        assert_eq!(session.id(), id);
+        assert!(session.poll().unwrap().is_none());
+        assert!(crate::miis::inspect(home.path()).is_err());
+        fs::remove_dir(&journal).unwrap();
+        fs::write(journal, record).unwrap();
+        session.child.kill().unwrap();
+        session.wait().unwrap();
+    }
+}

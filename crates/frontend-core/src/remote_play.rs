@@ -173,6 +173,7 @@ pub fn prepare_game_for_lobby(
         settings.wii_controls.continuous_scan = false;
         settings.wii_controls.keyboard_enabled = false;
         settings.wii_controls.keyboard_motion = false;
+        settings.wii_controls.mouse_pointer_player = None;
         settings.wii_controls.ports = [crate::WiiDevice::Disconnected; 4];
     }
     // Online sessions still reserve one local host slot. Do not import the
@@ -513,6 +514,9 @@ pub struct Process {
     pub log: PathBuf,
 }
 impl Process {
+    pub fn id(&self) -> u32 {
+        self.child.id()
+    }
     pub(crate) fn spawn(mut command: Command, log: PathBuf) -> Result<Self> {
         let file = fs::File::create(&log).map_err(|e| e.to_string())?;
         command
@@ -945,6 +949,16 @@ pub fn prepare_client(home: &Path, address: &str) -> Result<()> {
 }
 
 pub fn client(home: &Path, address: &str, pin: Option<&str>, hd: bool) -> Result<Process> {
+    client_with_mouse(home, address, pin, hd, false)
+}
+
+pub fn client_with_mouse(
+    home: &Path,
+    address: &str,
+    pin: Option<&str>,
+    hd: bool,
+    mouse: bool,
+) -> Result<Process> {
     let ip = peer_address(address)?;
     if !client_installed(home) {
         return Err("Install join tools first. No console download is needed.".into());
@@ -961,6 +975,9 @@ pub fn client(home: &Path, address: &str, pin: Option<&str>, hd: bool) -> Result
         validate_pin(pin)?;
         command.args(["pair", &ip.to_string(), "--pin", pin]);
     } else {
+        if mouse {
+            command.arg("--absolute-mouse");
+        }
         command.args([
             "stream",
             &ip.to_string(),

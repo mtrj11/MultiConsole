@@ -7,6 +7,8 @@ use std::{
 
 #[derive(Default)]
 pub struct Setup {
+    pub open_miis: bool,
+    pub use_wii_module: bool,
     selected: BTreeSet<String>,
     pub filter: String,
     receiver: Option<mpsc::Receiver<frontend_core::Result<Vec<String>>>>,
@@ -84,7 +86,10 @@ impl Setup {
             if ui
                 .add_enabled(
                     !self.busy() && !blocked && !self.selected.is_empty(),
-                    egui::Button::new(format!("Install selected ({})", self.selected.len())),
+                    egui::Button::new(format!(
+                        "Install / update selected ({})",
+                        self.selected.len()
+                    )),
                 )
                 .clicked()
             {
@@ -180,12 +185,13 @@ impl Setup {
                     ui.set_width(card_width);
                     let profile = store.settings.profiles.iter().find(|p| p.system == console.system);
                     let ready = profile.is_some_and(|p| store.settings.readiness(p).is_ok());
+                    let current = console_install::current(&store.home, &console.system);
                     ui.horizontal_wrapped(|ui| {
                         let mut checked = self.selected.contains(&console.system);
-                        if ui.add_enabled(!ready && !self.busy(), egui::Checkbox::new(&mut checked, RichText::new(title).strong())).changed() {
+                        if ui.add_enabled((!ready || !current) && !self.busy(), egui::Checkbox::new(&mut checked, RichText::new(title).strong())).changed() {
                             if checked { self.selected.insert(console.system.clone()); } else { self.selected.remove(&console.system); }
                         }
-                        ui.label(if ready { "Installed" } else { "Not installed" });
+                        ui.label(if ready && current { "Installed" } else if ready { "Module update available" } else { "Not installed" });
                     });
                     ui.small(&console.requirement);
                     if let Some(preset) = frontend_core::core_presets().iter().find(|p| p.system == console.system) {
@@ -193,6 +199,12 @@ impl Setup {
                     }
                     if console.system == "ps3" {
                         ui.hyperlink_to("Official PS3 firmware", "https://www.playstation.com/en-us/support/hardware/ps3/system-software/");
+                    }
+                    if console.system == "wii" && ui.button("Miis…").clicked() { self.open_miis = true; }
+                    if console.system == "wii" && console_install::use_installed_wii(&store.home, &store.settings)
+                        .is_ok_and(|s| s.profiles != store.settings.profiles)
+                        && ui.add_enabled(!blocked && !self.busy(), egui::Button::new("Use installed Wii module")).clicked() {
+                        self.use_wii_module = true;
                     }
                     if console.system == "xbox" && ui.add_enabled(!self.busy() && !blocked, egui::Button::new("Download starter disk")).clicked() {
                             let home = store.home.clone();

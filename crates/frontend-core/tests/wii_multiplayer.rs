@@ -4,6 +4,53 @@ use frontend_core::{
 use std::fs;
 
 #[test]
+fn mouse_pointing_is_opt_in_requires_new_core_and_tracks_only_real_slots() {
+    let root = tempfile::tempdir().unwrap();
+    let mut settings = Settings::new(root.path());
+    settings.retroarch = root.path().join("retroarch.exe");
+    fs::write(&settings.retroarch, b"fixture").unwrap();
+    let core = root.path().join("dolphin_libretro.dll");
+    fs::write(&core, b"old core").unwrap();
+    let mut profile = settings
+        .profiles
+        .iter()
+        .find(|p| p.id == "wii-dolphin")
+        .unwrap()
+        .clone();
+    profile.backend = Backend::Libretro {
+        core_path: core.clone(),
+    };
+    let rom = root.path().join("test.iso");
+    fs::write(&rom, b"fixture").unwrap();
+    let game = import_paths(&[rom], &profile).unwrap().games.remove(0);
+    settings.wii_controls.enable_real_remotes(4).unwrap();
+    assert!(settings.wii_controls.mouse_pointer_player.is_none());
+    LaunchPlan::prepare(root.path(), &settings, &profile, &game).unwrap();
+    settings.wii_controls.mouse_pointer_player = Some(2);
+    assert!(LaunchPlan::prepare(root.path(), &settings, &profile, &game)
+        .unwrap_err()
+        .contains("needs an update"));
+    let marker = b"MULTICONSOLE_MOUSE_IR_V1";
+    let mut capable = vec![0; 65540];
+    capable.extend_from_slice(marker);
+    fs::write(&core, capable).unwrap();
+    let plan = LaunchPlan::prepare(root.path(), &settings, &profile, &game).unwrap();
+    assert!(plan
+        .command()
+        .get_envs()
+        .any(|(k, v)| k == "MULTICONSOLE_MOUSE_IR_PLAYER" && v == Some(std::ffi::OsStr::new("2"))));
+    settings.wii_controls.ports[1] = WiiDevice::Disconnected;
+    assert!(settings.wii_controls.validate().is_err());
+    settings.wii_controls.normalize_mouse_pointer();
+    assert_eq!(settings.wii_controls.mouse_pointer_player, None);
+    settings.wii_controls.mouse_pointer_player = Some(1);
+    settings.wii_controls.enable_bluetooth_passthrough();
+    assert_eq!(settings.wii_controls.mouse_pointer_player, None);
+    let old: WiiControls = serde_json::from_str("{}").unwrap();
+    assert_eq!(old.mouse_pointer_player, None);
+}
+
+#[test]
 fn four_saved_slots_survive_restart_without_a_game_or_unrelated_changes() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
@@ -13,6 +60,7 @@ fn four_saved_slots_survive_restart_without_a_game_or_unrelated_changes() {
     draft.sensor_bar_top = true;
     draft.keys[0] = "v".into();
     draft.enable_real_remotes(4).unwrap();
+    draft.mouse_pointer_player = Some(2);
     store.save_wii_controls(&draft).unwrap();
     assert!(store.library.games.is_empty());
     drop(store);

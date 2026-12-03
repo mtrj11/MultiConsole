@@ -280,6 +280,64 @@ impl Sample {
 pub struct Snapshot {
     pub samples: Vec<Sample>,
     pub status: String,
+    #[serde(default)]
+    pub mouse: Option<MousePosition>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MousePosition {
+    pub pid: u32,
+    pub position: [f32; 2],
+}
+
+#[derive(Default)]
+struct MousePointer {
+    device: Option<String>,
+    pid: u32,
+    standard: bool,
+    owner: Option<(String, u8)>,
+}
+
+impl MousePointer {
+    fn apply(&mut self, lease: &Lease, snapshot: &mut Snapshot, elapsed: u32) {
+        let Some(device) = self.device.clone() else {
+            return;
+        };
+        let owner = lease
+            .assignments
+            .iter()
+            .find(|a| a.device == device)
+            .map(|a| (lease.session.clone(), a.player));
+        if self.owner.is_some() && self.owner != owner {
+            self.device = None;
+            self.owner = None;
+        } else if owner.is_some() {
+            self.owner = owner;
+            let pointer = snapshot
+                .mouse
+                .as_ref()
+                .filter(|p| elapsed < 250 && self.pid != 0 && p.pid == self.pid)
+                .map(|p| p.position);
+            apply_mouse_pointer(&mut snapshot.samples, pointer, &device);
+        }
+    }
+}
+
+fn apply_mouse_pointer(samples: &mut [Sample], pointer: Option<[f32; 2]>, device: &str) {
+    for sample in samples.iter_mut().filter(|s| s.device == device) {
+        sample.ir = [None; 4];
+        if sample.age_ms < 250 {
+            if let Some([x, y]) =
+                pointer.filter(|p| p.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)))
+            {
+                // The receiver writes these directly into the remote's camera report.
+                let x = (1.0 - x).clamp(48.0 / 1023.0, 975.0 / 1023.0);
+                sample.ir[0] = Some([x - 48.0 / 1023.0, y]);
+                sample.ir[1] = Some([x + 48.0 / 1023.0, y]);
+            }
+        }
+    }
 }
 #[derive(Clone)]
 pub enum Endpoint {
@@ -353,8 +411,31 @@ pub struct Provider {
     endpoint: mpsc::Sender<Endpoint>,
     attached: AtomicBool,
     alive: Arc<AtomicBool>,
+    mouse: Arc<Mutex<MousePointer>>,
 }
 impl Provider {
+    pub fn mouse_device(&self) -> Option<String> {
+        self.mouse.lock().ok().and_then(|m| m.device.clone())
+    }
+    pub fn set_mouse_device(&self, device: Option<String>) {
+        if let Ok(mut mouse) = self.mouse.lock() {
+            mouse.device = device;
+            mouse.owner = None;
+        }
+    }
+    pub fn set_mouse_window(&self, pid: u32) {
+        if let Ok(mut mouse) = self.mouse.lock() {
+            mouse.pid = pid;
+        }
+    }
+    pub fn mouse_standard(&self) -> bool {
+        self.mouse.lock().is_ok_and(|m| m.standard)
+    }
+    pub fn set_mouse_standard(&self, standard: bool) {
+        if let Ok(mut mouse) = self.mouse.lock() {
+            mouse.standard = standard;
+        }
+    }
     pub fn start(home: &Path, endpoint: Endpoint) -> Result<Self> {
         Self::start_inner(home, Some(endpoint))
     }
@@ -445,6 +526,11 @@ impl Provider {
                 if value.samples.len() > 4
                     || value.status.len() > 512
                     || value.samples.iter().any(|s| s.validate().is_err())
+                    || value.mouse.as_ref().is_some_and(|p| {
+                        p.position
+                            .iter()
+                            .any(|v| !v.is_finite() || !(0.0..=1.0).contains(v))
+                    })
                 {
                     break;
                 }
@@ -473,6 +559,8 @@ impl Provider {
         let message = status.clone();
         let attached = AtomicBool::new(endpoint.is_some());
         let (endpoint_send, endpoint_receive) = mpsc::channel();
+        let mouse = Arc::new(Mutex::new(MousePointer::default()));
+        let worker_mouse = mouse.clone();
         let worker = thread::spawn(move || {
             let mut lease: Option<Lease> = None;
             let mut sequence = InputSequence::default();
@@ -513,7 +601,11 @@ impl Provider {
                             .iter()
                             .map(|a| (a.device.clone(), a.nunchuk))
                             .collect();
-                        let line = serde_json::json!({"leds":leds,"nunchuk":nunchuk}).to_string();
+                        let mouse = worker_mouse
+                            .lock()
+                            .map_err(|_| "Mouse settings unavailable")?;
+                        let pid = if mouse.device.is_some() { mouse.pid } else { 0 };
+                        let line = serde_json::json!({"leds":leds,"nunchuk":nunchuk,"mouse":{"pid":pid,"aspect":if mouse.standard {4.0/3.0} else {16.0/9.0}}}).to_string();
                         if line != last_leds {
                             writeln!(stdin, "{line}").map_err(|_| "Wii helper stopped")?;
                             last_leds = line;
@@ -534,6 +626,12 @@ impl Provider {
                         value.samples.clear();
                     }
                     let current = lease.as_ref().ok_or("No Wii lease")?;
+                    {
+                        let mut mouse = worker_mouse
+                            .lock()
+                            .map_err(|_| "Mouse settings unavailable")?;
+                        mouse.apply(current, &mut value, elapsed);
+                    }
                     let seq = sequence.next(current)?;
                     endpoint.request(Some(serde_json::json!({"v":current.v,"session":current.session,"epoch":current.epoch,"sequence":seq,"samples":value.samples})))?;
                     Ok(())
@@ -595,6 +693,7 @@ impl Provider {
             endpoint: endpoint_send,
             attached,
             alive,
+            mouse,
         })
     }
     pub fn snapshot(&self) -> Snapshot {
@@ -634,6 +733,105 @@ impl Drop for Provider {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mouse_changes_only_fresh_selected_remote_ir() {
+        let sample = Sample {
+            device: "a".repeat(64),
+            sequence: 52,
+            age_ms: 9,
+            buttons: 12,
+            accel_valid: true,
+            gyro_valid: true,
+            accel: [0.1, 0.2, 1.0],
+            gyro: [0.3; 3],
+            ir: [Some([0.3, 0.4]); 4],
+            stick: [0.2, -0.5],
+            nunchuk_buttons: 3,
+            nunchuk_connected: true,
+            nunchuk_age_ms: 11,
+            nunchuk_accel_valid: true,
+            nunchuk_accel: [0.4, 0.2, 1.1],
+        };
+        let mut other = sample.clone();
+        other.device = "b".repeat(64);
+        let mut samples = vec![sample.clone(), other.clone()];
+        apply_mouse_pointer(&mut samples, Some([0.8, 0.2]), &sample.device);
+        assert_ne!(samples[0].ir, sample.ir);
+        let center = (samples[0].ir[0].unwrap()[0] + samples[0].ir[1].unwrap()[0]) / 2.0;
+        assert!(
+            (center - 0.2).abs() < 0.001,
+            "screen right maps to camera left"
+        );
+        let mut expected = sample.clone();
+        expected.ir = samples[0].ir;
+        assert_eq!(
+            serde_json::to_value(&samples[0]).unwrap(),
+            serde_json::to_value(expected).unwrap()
+        );
+        assert_eq!(
+            serde_json::to_value(&samples[1]).unwrap(),
+            serde_json::to_value(other).unwrap()
+        );
+        // Moving the mouse cannot revive a silent/disconnected controller.
+        samples[0].age_ms = 250;
+        apply_mouse_pointer(&mut samples, Some([0.2, 0.7]), &sample.device);
+        assert_eq!(samples[0].ir, [None; 4]);
+        assert_eq!(samples[0].age_ms, 250);
+        samples[0].age_ms = 0;
+        for pointer in [None, Some([f32::NAN, 0.0]), Some([1.1, 0.0])] {
+            apply_mouse_pointer(&mut samples, pointer, &sample.device);
+            assert_eq!(samples[0].ir, [None; 4]);
+        }
+        let mut lease = Lease {
+            v: 2,
+            session: "a".repeat(32),
+            epoch: 1,
+            assignments: vec![Assigned {
+                device: sample.device.clone(),
+                player: 2,
+                nunchuk: true,
+            }],
+        };
+        let mut mouse = MousePointer {
+            device: Some(sample.device.clone()),
+            pid: 42,
+            ..Default::default()
+        };
+        let mut snapshot = Snapshot {
+            samples: vec![sample.clone()],
+            mouse: Some(MousePosition {
+                pid: 41,
+                position: [0.5, 0.5],
+            }),
+            ..Default::default()
+        };
+        mouse.apply(&lease, &mut snapshot, 0);
+        assert_eq!(
+            snapshot.samples[0].ir, [None; 4],
+            "old game window cannot supply pointing"
+        );
+        snapshot.mouse.as_mut().unwrap().pid = 42;
+        mouse.apply(&lease, &mut snapshot, 0);
+        assert!(snapshot.samples[0].ir[0].is_some());
+        lease.epoch += 1; // Another player joining must not reset our unchanged assignment.
+        mouse.apply(&lease, &mut snapshot, 0);
+        assert!(mouse.device.is_some());
+        mouse.apply(&lease, &mut snapshot, 250);
+        assert_eq!(snapshot.samples[0].ir, [None; 4]);
+        lease.assignments[0].player = 3;
+        snapshot.samples[0] = sample.clone();
+        mouse.apply(&lease, &mut snapshot, 0);
+        assert!(mouse.device.is_none());
+        assert_eq!(
+            snapshot.samples[0].ir, sample.ir,
+            "disabling restores physical IR"
+        );
+        mouse.device = Some(sample.device.clone());
+        mouse.apply(&lease, &mut snapshot, 0);
+        lease.session = "b".repeat(32);
+        mouse.apply(&lease, &mut snapshot, 0);
+        assert!(mouse.device.is_none(), "new lobby clears the old selection");
+    }
     #[test]
     #[cfg(windows)]
     #[ignore = "Runs installed scanned Wii helper and pre-game host. Set MULTICONSOLE_WII_TEST_HOME; no game or remote is required"]
