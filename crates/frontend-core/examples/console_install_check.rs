@@ -34,7 +34,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .ok_or("Sign in with the GitHub helper before testing private downloads")?;
         let target = home.join("updates/github-cli");
         fs::create_dir_all(&target)?;
-        fs::copy(helper, target.join("gh.exe"))?;
+        fs::copy(&helper, target.join("gh.exe"))?;
+        // Match the managed helper's integrity receipt; without it the app
+        // correctly treats this copy as unverified and uses the public API.
+        use sha2::{Digest, Sha256};
+        fs::write(
+            target.join("gh.sha256"),
+            format!("{:x}", Sha256::digest(fs::read(&helper)?)),
+        )?;
+        assert!(frontend_core::updates::helper(&home).is_some());
     }
     let cache = console_install::root(&home).join("downloads");
     fs::create_dir_all(&cache)?;

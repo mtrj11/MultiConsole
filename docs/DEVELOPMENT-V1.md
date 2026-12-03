@@ -58,3 +58,11 @@ The user requested promotion to production after inspecting the development buil
 - A minimal starter passed Defender, fresh Setup, repeat Setup, rebased paths, absence of optional emulators/streaming tools, controller helper startup and saved-settings preservation.
 - Starter and updater executables have identical SHA-256 hashes. A real 0.1.5 executable was replaced by 1.0.0 in a disposable initialized installation; settings remained byte-for-byte unchanged and Launch validated the resulting package.
 - The critic reviewed release packaging, source/licensing inventory, update preservation and the starter checks; no code blocker remained. Private optional downloads and final uploaded assets must be verified before the draft is made the latest release.
+
+Production results:
+
+- Published v1.0.0 as a normal latest GitHub release from `294cb28`. All 23 assets matched their local size and SHA-256 after upload; all binaries, source archives and notices passed Defender. The source archives include the exact Beetle/PPSSPP revisions embedded in the shipped cores.
+- Fresh Host tools downloaded from the release and passed archive/extracted scans. The published private-console path then installed GB, PS1 and PSP successfully in an isolated empty library, without installing multiplayer tools. Its test helper now includes the GitHub helper integrity receipt; an earlier missing receipt made that fixture use the public API and receive HTTP 404.
+- The live updater found the published update but correctly blocked installation after the user reopened the normal app and Wii Sports. No game was stopped for this check. The earlier real 0.1.5-to-1.0.0 disposable update test passed; a second live installation was not performed during gameplay.
+- Promoted the verified release executable to the normal `target/release` path. The previous executable and root JSON/CFG files are backed up under `local/production-backups/v1.0.0`. All 30 original library entries remain present. The normal app is running; development data remains separate.
+- The development-only download-helper receipt fix and these verification notes follow the release commit; the tagged executable and published asset hashes are unchanged.
