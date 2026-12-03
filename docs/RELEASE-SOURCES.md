@@ -34,8 +34,9 @@ at `mupen64plus-rsp-paraLLEl/lightning/gnulib`.
 
 The source ZIPs contain tracked working-tree files, not `.git` folders or build
 caches. Full licenses and notices are retained in those trees. The custom runtime
-also includes a `licenses` directory. Controller model credits and CC BY 4.0
-modification notices are in `resources/controller-guides/REFERENCES.md`.
+also includes a `licenses` directory. Controller model credits and per-model
+Creative Commons licenses (including BY-NC and BY-SA) are in
+`resources/controller-guides/REFERENCES.md` and the package's `CONTROLLER CREDITS.md`.
 The cartridge app icon is original and uses the app's MIT license.
 
 ## Rebuilding the modified programs

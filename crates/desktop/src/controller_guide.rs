@@ -4,10 +4,18 @@ use std::{collections::HashMap, sync::OnceLock};
 fn anchors() -> &'static serde_json::Value {
     static ANCHORS: OnceLock<serde_json::Value> = OnceLock::new();
     ANCHORS.get_or_init(|| {
-        serde_json::from_str(include_str!(
+        let mut data: serde_json::Value = serde_json::from_str(include_str!(
             "../../../resources/controller-guides/anchors.json"
         ))
-        .expect("bundled controller anchors")
+        .expect("bundled controller anchors");
+        let expanded: serde_json::Map<String, serde_json::Value> = serde_json::from_str(
+            include_str!("../../../resources/controller-guides/expanded-anchors.json"),
+        )
+        .expect("bundled expanded controller anchors");
+        data.as_object_mut()
+            .expect("controller anchor map")
+            .extend(expanded);
+        data
     })
 }
 
@@ -17,7 +25,7 @@ mod tests {
 
     #[test]
     fn guides_cover_supported_controls_with_valid_projections() {
-        for system in ["n64", "gamecube"] {
+        for system in ["n64", "gamecube", "gb", "gba", "ps1"] {
             for (index, label) in frontend_core::control_profiles::actions(system)
                 .iter()
                 .enumerate()
@@ -25,7 +33,12 @@ mod tests {
                 if label.is_empty() {
                     continue;
                 }
-                let anchor = &anchors()[system][index.to_string()];
+                let model = if system == "ps1" && index >= 14 {
+                    "ps3"
+                } else {
+                    system
+                };
+                let anchor = &anchors()[model][index.to_string()];
                 assert!(anchor.is_object(), "missing {system} {label}");
                 assert!(matches!(anchor["view"].as_str(), Some("front" | "rear")));
                 for axis in ["x", "y"] {
@@ -36,6 +49,24 @@ mod tests {
                     );
                 }
             }
+        }
+        for system in ["ps2", "ps3", "xbox", "xbox360"] {
+            for index in 0..24 {
+                let anchor = &anchors()[system][index.to_string()];
+                assert!(anchor.is_object(), "missing {system} reference {index}");
+                for axis in ["x", "y"] {
+                    assert!((0.0..=1.0).contains(&anchor[axis].as_f64().unwrap()));
+                }
+            }
+            let credit = &expanded_models()[system];
+            assert!(credit["url"]
+                .as_str()
+                .unwrap()
+                .starts_with("https://sketchfab.com/"));
+            assert!(credit["license_url"]
+                .as_str()
+                .unwrap()
+                .starts_with("https://creativecommons.org/"));
         }
         assert_eq!(anchors()["n64"]["12"]["view"], "rear");
         for key in ["11", "12", "13", "14", "15"] {
@@ -66,10 +97,62 @@ pub struct Guide {
     nunchuk_action: usize,
     nunchuk_capturing: bool,
     nunchuk_error: Option<String>,
+    reference_action: usize,
 }
 impl Guide {
     pub fn show(&mut self, ui: &mut egui::Ui, system: &str, action: Option<usize>) {
+        let system = match system {
+            "gbc" => "gb",
+            "ps1" if action.is_some_and(|i| i >= 14) => {
+                ui.small("Analog controls · DualShock layout");
+                "ps3"
+            }
+            _ => system,
+        };
         self.show_key(ui, system, action.map(|i| i.to_string()).as_deref());
+    }
+
+    pub fn native_reference(&mut self, ui: &mut egui::Ui, system: &str) {
+        let actions = match system {
+            "ps2" | "ps3" => frontend_core::control_profiles::actions("ps1"),
+            "xbox" | "xbox360" => [
+                "B",
+                "A",
+                "Y",
+                "X",
+                "Back",
+                "Start",
+                "D-pad up",
+                "D-pad down",
+                "D-pad left",
+                "D-pad right",
+                if system == "xbox" { "White" } else { "LB" },
+                if system == "xbox" { "Black" } else { "RB" },
+                "Left trigger",
+                "Right trigger",
+                "Left stick click",
+                "Right stick click",
+                "Left stick left",
+                "Left stick right",
+                "Left stick up",
+                "Left stick down",
+                "Right stick left",
+                "Right stick right",
+                "Right stick up",
+                "Right stick down",
+            ],
+            _ => return,
+        };
+        ui.collapsing("Button locations", |ui| {
+            egui::ComboBox::from_id_salt((system, "reference_button"))
+                .selected_text(actions[self.reference_action])
+                .show_ui(ui, |ui| {
+                    for (index, label) in actions.iter().enumerate() {
+                        ui.selectable_value(&mut self.reference_action, index, *label);
+                    }
+                });
+            self.show(ui, system, Some(self.reference_action));
+        });
     }
 
     pub fn wii_reference(&mut self, ui: &mut egui::Ui) {
@@ -182,6 +265,43 @@ impl Guide {
                 ("nunchuk", true) => {
                     include_bytes!("../../../resources/controller-guides/nunchuk-rear.png")
                 }
+                ("gb", _) => include_bytes!("../../../resources/controller-guides/gb-front.png"),
+                ("gba", false) => {
+                    include_bytes!("../../../resources/controller-guides/gba-front.png")
+                }
+                ("gba", true) => {
+                    include_bytes!("../../../resources/controller-guides/gba-rear.png")
+                }
+                ("ps1", false) => {
+                    include_bytes!("../../../resources/controller-guides/ps1-front.png")
+                }
+                ("ps1", true) => {
+                    include_bytes!("../../../resources/controller-guides/ps1-rear.png")
+                }
+                ("ps2", false) => {
+                    include_bytes!("../../../resources/controller-guides/ps2-front.png")
+                }
+                ("ps2", true) => {
+                    include_bytes!("../../../resources/controller-guides/ps2-rear.png")
+                }
+                ("ps3", false) => {
+                    include_bytes!("../../../resources/controller-guides/ps3-front.png")
+                }
+                ("ps3", true) => {
+                    include_bytes!("../../../resources/controller-guides/ps3-rear.png")
+                }
+                ("xbox", false) => {
+                    include_bytes!("../../../resources/controller-guides/xbox-front.png")
+                }
+                ("xbox", true) => {
+                    include_bytes!("../../../resources/controller-guides/xbox-rear.png")
+                }
+                ("xbox360", false) => {
+                    include_bytes!("../../../resources/controller-guides/xbox360-front.png")
+                }
+                ("xbox360", true) => {
+                    include_bytes!("../../../resources/controller-guides/xbox360-rear.png")
+                }
                 _ => return,
             };
             if let Ok(image) = image::load_from_memory(bytes) {
@@ -223,6 +343,8 @@ impl Guide {
                 } else {
                     "Trigger side · C above Z"
                 }
+            } else if rear && matches!(system, "ps1" | "ps2" | "ps3" | "xbox" | "xbox360") {
+                "Shoulder buttons"
             } else if rear {
                 "Rear view"
             } else {
@@ -231,6 +353,12 @@ impl Guide {
         }
         ui.collapsing("Illustration credits", |ui| {
             if system=="nunchuk" {ui.small("Original model created for MultiConsole.");return;}
+            if let Some(model) = expanded_models().get(system) {
+                ui.hyperlink_to(format!("{} · {}", model["title"].as_str().unwrap_or("Controller"), model["creator"].as_str().unwrap_or("")), model["url"].as_str().unwrap_or(""));
+                ui.hyperlink_to(model["license"].as_str().unwrap_or("License"), model["license_url"].as_str().unwrap_or(""));
+                ui.small("Adapted for the control guide.");
+                return;
+            }
             ui.small("Models adapted for the control guides.");
             match system {
                 "n64" => {ui.hyperlink_to("Lowpoly N64 Controller · morejpeg", "https://sketchfab.com/3d-models/lowpoly-n64-controller-5f987066e313499d941241f958883650");}
@@ -241,4 +369,14 @@ impl Guide {
             ui.hyperlink_to("CC BY 4.0 · models used with attribution", "https://creativecommons.org/licenses/by/4.0/");
         });
     }
+}
+
+fn expanded_models() -> &'static serde_json::Value {
+    static MODELS: OnceLock<serde_json::Value> = OnceLock::new();
+    MODELS.get_or_init(|| {
+        serde_json::from_str(include_str!(
+            "../../../resources/controller-guides/expanded-models.json"
+        ))
+        .expect("bundled model credits")
+    })
 }

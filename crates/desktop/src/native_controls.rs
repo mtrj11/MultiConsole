@@ -7,6 +7,7 @@ use frontend_core::{Backend, CoreProfile};
 pub struct Manager {
     child: Option<std::process::Child>,
     pub error: Option<String>,
+    guide: crate::controller_guide::Guide,
 }
 impl Manager {
     pub fn is_running(&self) -> bool {
@@ -131,6 +132,7 @@ pub fn show(
         }
     }
     ui.hyperlink_to("Controller setup guide", url);
+    manager.guide.native_reference(ui, system);
 }
 
 fn settings_command(profile: &CoreProfile) -> frontend_core::Result<std::process::Command> {

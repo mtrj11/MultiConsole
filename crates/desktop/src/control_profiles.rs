@@ -390,14 +390,16 @@ impl Editor {
                 let action = control_profiles::actions(system)[index];
                 ui.strong(format!(
                     "{}: {action}",
-                    if index >= 16 {
+                    if draft.device == Device::Keyboard {
+                        "Press the key for"
+                    } else if index >= 16 {
                         "Move the stick or press the control for"
                     } else {
                         "Press the button for"
                     }
                 ));
                 if draft.device == Device::Keyboard {
-                    ui.label("Press a key. Esc cancels this step.");
+                    ui.small("Esc cancels this step.");
                     for event in ui
                         .input(|i| i.events.clone())
                         .into_iter()

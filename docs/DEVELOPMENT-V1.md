@@ -28,6 +28,7 @@ Completed in the isolated development build:
 - Background stable-release check once per launch, enabled by default. New-version prompt offers Update or Not now; Update opens Settings and stops passive input testers. Download and installation remain explicit. Games, lobbies, connected Wii Remotes and unsaved edits defer updates. Opt-out persists in Settings. Offline/current/no-release results do not interrupt startup.
 - Isolated build wrapper and development window title. Direct workspace debug builds default to development data. `build-transfer.ps1` also builds into the isolated target; package-friends uses that output by default.
 - Starter source inventory corrected. Wii helper's nlohmann/json 3.11.3 single header and MIT license are included so its build no longer depends on a Sunshine build tree.
+- Added supplied GB, GBA SP, PS1, PS2, PS3, Xbox and Xbox 360 model guides. PS1's console/disc/cable were removed. GB/GBA/PS1 guides highlight the current mapper step; native emulator pages provide a separate Button locations reference. The PS1 digital model switches to the supplied DualShock layout for analog-stick actions. Credits retain the distinct BY-NC and BY-SA licenses, including a package-level notice.
 
 Validation:
 
@@ -38,10 +39,11 @@ Validation:
 - Actual startup GitHub check verified in the development UI using a separately copied/scanned GitHub helper and the user's existing sign-in. Settings showed "You're up to date" without clicking Check for updates. The new-version consent UI was tested in memory with click/Escape events.
 - Compact 900x640 Library, Consoles, Controls and Settings inspected. Normal local executable, settings and library hashes still match `local/development-v1/protected-before.json`.
 - Critic reviewed installers, source packaging, support filtering and startup update lifecycle; reported issues were fixed, with no remaining blocker in the revised startup flow.
+- Subsequent model changes: all seven archives and their extracted/nested files passed Defender; final rendered guide assets also passed. The critic caught the PS2 scan's translucent material and incorrect camera orientation; both were fixed, anchors were updated, and the follow-up review found no blocker. The Game Boy wizard's A highlight and Escape cancellation were checked in the development UI. After these changes, desktop tests passed (38 passed, 2 ignored) and strict workspace Clippy passed. The working executable, settings and library hashes remain unchanged.
 
 Still required before publishing 1.0.0:
 
-1. Finish the supplied controller model imports, license/provenance checks, PS1 console/disc removal, rendering and mapping anchors. Native PS2/PS3/Xbox controller mappings still use the emulator's own UI; don't claim launcher mapping support for them.
+1. Native PS2/PS3/Xbox controller mappings still use the emulator's own UI; the new guides are button-location references. Do not claim integrated launcher mappings for these backends. Decide whether native setup is the documented 1.0 scope or add verified adapters before promising that capability.
 2. Publish the exact pinned core archives and game-only runtime referenced by `resources/console-downloads.json`, with matching sources/licenses. Its v1.0.0 component assets do not exist yet. The install smoke used verified cached core archives and official publisher downloads.
 3. Build and validate a new minimal starter ZIP and its updater assets from release-mode development output. No 1.0.0 ZIP, tag, or release has been published in this iteration.
 4. Repeat an actual isolated two-PC video/audio/gameplay test. The second PC is reachable, and guest installation passed. Current host firewall rules are scoped to the working Sunshine executable; the isolated host needs its own narrowly scoped rule and Windows administrator approval. Do not rewrite the working rules or reuse its host state.

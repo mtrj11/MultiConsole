@@ -109,6 +109,7 @@ Copy-Item -LiteralPath (Join-Path $BuildDirectory 'multiconsole-desktop.exe') -D
 if ($IncludeConsoleBundles) { Copy-Item -LiteralPath (Join-Path $project 'local/game-only-runtime.zip') -Destination $destination }
 Copy-Item -LiteralPath (Join-Path $project 'docs/FRIENDS-START.txt') -Destination (Join-Path $destination 'START HERE.txt')
 Copy-Item -LiteralPath (Join-Path $project 'LICENSE') -Destination $destination
+Copy-Item -LiteralPath (Join-Path $project 'resources/controller-guides/REFERENCES.md') -Destination (Join-Path $destination 'CONTROLLER CREDITS.md')
 # Use a synthetic root; Setup rebases it before the first launch.
 $template = 'C:\MultiConsole'
 $profiles = @()

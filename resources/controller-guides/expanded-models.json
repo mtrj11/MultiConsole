@@ -1,0 +1,65 @@
+{
+  "gb": {
+    "title": "Gameboy Classic",
+    "creator": "Bram Verheyen",
+    "url": "https://sketchfab.com/3d-models/gameboy-classic-854c46e14ce24779ad64ae74cb9b9089",
+    "license": "CC Attribution-NonCommercial",
+    "license_url": "https://creativecommons.org/licenses/by-nc/4.0/",
+    "archive": "gameboy-classic.zip",
+    "sha256": "d1c4df8ba13a80c71a21db25b2606cb107456d33d376de803ca8b15f19a4da40"
+  },
+  "gba": {
+    "title": "Gameboy Advance SP",
+    "creator": "Smoggybeard",
+    "url": "https://sketchfab.com/3d-models/gameboy-advance-sp-b79bb731b6b844fd8c61bee31e26a323",
+    "license": "CC Attribution",
+    "license_url": "https://creativecommons.org/licenses/by/4.0/",
+    "archive": "gameboy-advance-sp.zip",
+    "sha256": "b37a1e453a4eaf04a3db6009567516c0c2b1d9efa3684ba18a08470e327caffd"
+  },
+  "ps1": {
+    "title": "Playstation 1 with Crash Bandicoot Disc",
+    "creator": "Juan Galindo",
+    "url": "https://sketchfab.com/3d-models/playstation-1-with-crash-bandicoot-disc-93dbf6c499d84ae2ae2c7b07aa537a11",
+    "license": "CC Attribution",
+    "license_url": "https://creativecommons.org/licenses/by/4.0/",
+    "archive": "playstation-1-with-crash-bandicoot-disc.zip",
+    "sha256": "541d007e99a2e472ceea7d72e0878485d0af7abba50a75732b08e179617919a5"
+  },
+  "xbox": {
+    "title": "Microsoft Original Xbox Controller Type S",
+    "creator": "Sunbird Computers",
+    "url": "https://sketchfab.com/3d-models/microsoft-original-xbox-controller-type-s-cab4493d6e4a45c78da8e9c443611323",
+    "license": "CC Attribution",
+    "license_url": "https://creativecommons.org/licenses/by/4.0/",
+    "archive": "microsoft-original-xbox-controller-type-s.zip",
+    "sha256": "2fa4551a4217ab6911f4ec2083dc04d50e3dc57e95ec4782d53145c2285f399b"
+  },
+  "xbox360": {
+    "title": "XBox 360 controller",
+    "creator": "Carlos Nava",
+    "url": "https://sketchfab.com/3d-models/xbox-360-controller-31f699500e58427ebf042ff75abd4bec",
+    "license": "CC Attribution-ShareAlike",
+    "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+    "archive": "xbox-360-controller.zip",
+    "sha256": "96fd9057d5119ed7222d7f93f66985482f30ff2776fba933af8829c83435f0eb"
+  },
+  "ps3": {
+    "title": "Gamepad Sony DualShock 3",
+    "creator": "NPC",
+    "url": "https://sketchfab.com/3d-models/gamepad-sony-dualshock-3-a7c82b41d2524ffeba28798b357daebd",
+    "license": "CC Attribution",
+    "license_url": "https://creativecommons.org/licenses/by/4.0/",
+    "archive": "gamepad-sony-dualshock-3.zip",
+    "sha256": "da03769651b215f06d2a350a4f80153b5ecbd820dda1831cb635c80a7f50c6b6"
+  },
+  "ps2": {
+    "title": "Playstation 2 Controller",
+    "creator": "weareprintlab",
+    "url": "https://sketchfab.com/3d-models/playstation-2-controller-ee904511be724f0087c184e0b56c729f",
+    "license": "CC Attribution",
+    "license_url": "https://creativecommons.org/licenses/by/4.0/",
+    "archive": "playstation-2-controller.zip",
+    "sha256": "7255b56eb91b2c44a894447385e07647bc8bfdcd042c9716bc62698e3d425cc7"
+  }
+}
