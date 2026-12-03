@@ -45,7 +45,9 @@
     },
     {
       "id": "dolphin-assets",
-      "url": "https://buildbot.libretro.com/assets/system/Dolphin.zip",
+      "url": "",
+      "release_asset": "Dolphin.zip",
+      "release_tag": "v1.0.2",
       "sha256": "04211bd6f8600b8e3c29711d72fcdb57bbcbb53e86343ad4198dcf6b3b274180",
       "entry": "dolphin-emu/Sys/GC/font_western.bin",
       "firmware": "dolphin-emu"

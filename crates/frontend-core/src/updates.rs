@@ -205,7 +205,12 @@ fn digest(asset: &Asset) -> Result<&str> {
         .as_deref()
         .and_then(|s| s.strip_prefix("sha256:"))
         .filter(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))
-        .ok_or("The release is missing a SHA-256 digest. Nothing was installed.".into())
+        .ok_or_else(|| {
+            format!(
+                "The release is missing a SHA-256 digest for {}.",
+                asset.name
+            )
+        })
 }
 fn asset(release: &Release, name: &str, limit: u64) -> Result<Asset> {
     let mut matches = release.assets.iter().filter(|a| a.name == name);
@@ -241,7 +246,10 @@ fn verify_bytes(bytes: &[u8], asset: &Asset) -> Result<()> {
     if bytes.len() as u64 != asset.size
         || format!("{:x}", Sha256::digest(bytes)) != digest(asset)?.to_ascii_lowercase()
     {
-        return Err("Download verification failed. Nothing was installed.".into());
+        return Err(format!(
+            "{} did not match its published checksum or size.",
+            asset.name
+        ));
     }
     Ok(())
 }

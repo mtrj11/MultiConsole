@@ -47,8 +47,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cache = console_install::root(&home).join("downloads");
     fs::create_dir_all(&cache)?;
     for package in console_install::plan(&systems)? {
-        // Exercise the release API and downloaded bytes rather than a local core cache.
-        if release_downloads && package.release_asset.is_some() {
+        // Exercise every configured source, including upstream runtime and support files.
+        if release_downloads {
             continue;
         }
         let name = package

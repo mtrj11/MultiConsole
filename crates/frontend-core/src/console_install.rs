@@ -94,8 +94,8 @@ pub fn use_installed_wii(home: &Path, settings: &Settings) -> Result<Settings> {
         .iter()
         .find(|p| p.id == "dolphin-mouse-v1")
         .ok_or("Wii module unavailable")?;
-    if !package_ready(home, package) {
-        return Err("Install the Wii module first.".into());
+    if !current(home, "wii") {
+        return Err("Finish installing the Wii module first.".into());
     }
     let mut result = settings.clone();
     let profile = result
@@ -192,7 +192,8 @@ fn install_packages(
                 .join("downloads")
                 .join(format!("{}.archive", package.id));
             progress(&format!("Downloading {}…", package.id));
-            download(home, package, &archive, control)?;
+            download(home, package, &archive, control)
+                .map_err(|error| format!("Could not install {}. {error}", package.id))?;
             let _archive_lock = archive_import::locked_read(&archive)?;
             if hash(&archive)? != package.sha256 {
                 return Err("Console archive changed before extraction.".into());
@@ -327,7 +328,7 @@ fn verify_staged(staged: &mut tempfile::NamedTempFile, expected: &str) -> Result
     let mut digest = Sha256::new();
     std::io::copy(staged.as_file_mut(), &mut digest).map_err(|e| e.to_string())?;
     if format!("{:x}", digest.finalize()) != expected {
-        return Err("Download failed verification. Nothing was installed.".into());
+        return Err("The download did not match its expected checksum and was discarded.".into());
     }
     staged.as_file().sync_all().map_err(|e| e.to_string())?;
     Ok(())
@@ -616,6 +617,14 @@ mod tests {
             fs::write(entry, b"fixture, never executable").unwrap();
             fs::write(folder.join("multiconsole.sha256"), &package.sha256).unwrap();
         }
+    }
+
+    #[test]
+    fn partial_wii_install_cannot_select_the_core_without_its_support_files() {
+        let dir = tempfile::tempdir().unwrap();
+        installed_fixture(dir.path(), "wii");
+        fs::remove_file(root(dir.path()).join("dolphin-assets/multiconsole.sha256")).unwrap();
+        assert!(use_installed_wii(dir.path(), &Settings::new(dir.path())).is_err());
     }
 
     #[test]

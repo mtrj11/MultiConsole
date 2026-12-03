@@ -82,9 +82,27 @@ if (@($selected | Where-Object { $_.core -eq 'dolphin' }).Count -gt 0) {
     if (Test-Path -LiteralPath $settingsFile) {
         $firmware = (Get-Content -Raw -LiteralPath $settingsFile | ConvertFrom-Json).firmware_dir
     }
-    $archive = Join-Path $downloads 'Dolphin.zip'
-    $url = 'https://buildbot.libretro.com/assets/system/Dolphin.zip'
-    if (!(Test-Path -LiteralPath $archive)) { Get-AtomicDownload $url $archive }
+    $packages = (Get-Content -Raw -LiteralPath (Join-Path $projectRoot 'resources/console-downloads.json') | ConvertFrom-Json).packages
+    $assets = $packages | Where-Object id -eq 'dolphin-assets'
+    $archive = Join-Path $downloads $assets.release_asset
+    $url = "https://github.com/mtrj11/MultiConsole/releases/download/$($assets.release_tag)/$($assets.release_asset)"
+    if (!(Test-Path -LiteralPath $archive -PathType Leaf) -or (Get-FileHash -LiteralPath $archive).Hash -ine $assets.sha256) {
+        $helper = Get-Command gh.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source
+        if (!$helper) {
+            $helper = Join-Path $localRoot 'frontend/updates/github-cli/gh.exe'
+            $receipt = [IO.Path]::ChangeExtension($helper, 'sha256')
+            if (!(Test-Path -LiteralPath $receipt) -or !(Test-Path -LiteralPath $helper) -or (Get-FileHash -LiteralPath $helper).Hash -ine (Get-Content -Raw -LiteralPath $receipt).Trim()) {
+                throw 'Sign in to GitHub in MultiConsole Settings or install the GitHub CLI to download Dolphin support files.'
+            }
+        }
+        $partial = Join-Path $downloads ([guid]::NewGuid().ToString('N') + '.partial')
+        try {
+            & $helper release download $assets.release_tag --repo mtrj11/MultiConsole --pattern $assets.release_asset --output $partial
+            if ($LASTEXITCODE -ne 0) { throw 'Could not download Dolphin support files from the MultiConsole release.' }
+            if ((Get-FileHash -LiteralPath $partial).Hash -ine $assets.sha256) { throw 'Dolphin support files failed verification.' }
+            Move-Item -LiteralPath $partial -Destination $archive -Force
+        } finally { if (Test-Path -LiteralPath $partial) { Remove-Item -LiteralPath $partial } }
+    }
     Expand-MissingFiles $archive $firmware ''
     @{source=$url; archive_sha256=(Get-FileHash -LiteralPath $archive).Hash} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $localRoot 'dolphin-assets-manifest.json')
     Write-Host 'Dolphin support files installed; existing files preserved.'
