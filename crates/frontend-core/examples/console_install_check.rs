@@ -8,6 +8,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let area = workspace.join("local/development-v1/installer-tests");
     fs::create_dir_all(&area)?;
     let mut systems: Vec<_> = std::env::args().skip(1).collect();
+    let release_downloads = systems.first().is_some_and(|s| s == "--release-downloads");
+    if release_downloads {
+        systems.remove(0);
+    }
     let home = if systems.first().is_some_and(|s| s == "--resume") {
         systems.remove(0);
         let name = systems.remove(0);
@@ -25,9 +29,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .keep()
     };
     let mut store = Store::open(&home)?;
+    if release_downloads {
+        let helper = frontend_core::updates::helper(&workspace.join("local/frontend"))
+            .ok_or("Sign in with the GitHub helper before testing private downloads")?;
+        let target = home.join("updates/github-cli");
+        fs::create_dir_all(&target)?;
+        fs::copy(helper, target.join("gh.exe"))?;
+    }
     let cache = console_install::root(&home).join("downloads");
     fs::create_dir_all(&cache)?;
     for package in console_install::plan(&systems)? {
+        // Exercise the release API and downloaded bytes rather than a local core cache.
+        if release_downloads && package.release_asset.is_some() {
+            continue;
+        }
         let name = package
             .release_asset
             .as_deref()

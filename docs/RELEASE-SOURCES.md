@@ -19,6 +19,8 @@ The inventory below identifies matching sources for optional binary components a
 | MultiConsole | `crates`, `resources`, `scripts`, Cargo.lock; MIT |
 | Mupen64Plus-Next 3.0-Vulkan | `mupen-source.zip`; libretro/mupen64plus-libretro-nx `15bada85906593376e8fd697f1b0b3af3a20f512`; LICENSE inside |
 | mGBA 0.11-212 | `mgba-source.zip`; libretro/mgba `7a12d6d4b9acb14c0ae62c9166b6a2f3d08007f6`; LICENSE inside |
+| Beetle PSX HW 0.9.44.1 | `beetle-source.zip`; libretro/beetle-psx-libretro `fb70b69a1aef1f60d9fc139ab7df34a5742ccdfd`; licenses and submodules included |
+| PPSSPP libretro | `ppsspp-source.zip`; libretro/ppsspp `cdf563b85c42c275ec2835a0883f48d63a9c9406`; licenses and submodules included |
 | Cemu 2.6 | `cemu-source.zip`; cemu-project/Cemu `a6fb0a48eb437a8a41c13b782ac8ae0433bf8f98`; submodules included |
 | Moonlight 6.2.0 | `moonlight-source.zip`; moonlight-stream/moonlight-qt `de2467e433821664cdd2224aad8c89a625be1ad9`; submodules included |
 | RetroArch 1.22.2 | `retroarch-game-only-source.zip`; libretro/RetroArch `69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576`, with retained modifications |
@@ -38,6 +40,10 @@ also includes a `licenses` directory. Controller model credits and per-model
 Creative Commons licenses (including BY-NC and BY-SA) are in
 `resources/controller-guides/REFERENCES.md` and the package's `CONTROLLER CREDITS.md`.
 The cartridge app icon is original and uses the app's MIT license.
+
+Dolphin's source archive omits the upstream prebuilt Qt and FFmpeg bundles;
+neither is used by the supplied libretro build. Its pinned source dependencies
+are included. Rebuild with the libretro flags in `build-wii-dolphin.ps1`.
 
 ## Rebuilding the modified programs
 

@@ -18,7 +18,7 @@ Remote Plus input over the private game-only pipe. Stop other Dolphin/input tool
 Data units: acceleration in g; gyro in radians/sec about Wii axes; IR is raw camera
 coordinates (undo WiiUse's display mirroring), four independently visible objects.
 Player lights follow host-approved assignments returned over the authenticated link.
-No assignment means all player lights off. The helper exits when its parent closes stdin.
+Before assignment, all four player lights stay on. The helper exits when its parent closes stdin.
 
 Hardware validation is pending: physical Remote Plus axes/calibration, extension
 hotplug, Bluetooth reconnect timing, and simultaneous pointing on different PCs.

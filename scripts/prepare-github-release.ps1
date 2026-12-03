@@ -1,4 +1,4 @@
-param([string]$OutputDirectory)
+param([string]$OutputDirectory, [string]$BuildDirectory)
 $ErrorActionPreference='Stop'
 $project=Split-Path -Parent $PSScriptRoot
 $cargo=Get-Content -LiteralPath (Join-Path $project 'Cargo.toml') -Raw
@@ -7,7 +7,9 @@ $version=$Matches.version
 if (-not $OutputDirectory) {$OutputDirectory=Join-Path $project ('dist/github-v'+$version)}
 if (Test-Path -LiteralPath $OutputDirectory) {throw 'Choose a fresh release directory.'}
 New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
-$exe=Join-Path $project 'target/release/multiconsole-desktop.exe'
+if (-not $BuildDirectory) { $BuildDirectory=Join-Path $project 'local/development-v1/target/release' }
+$exe=Join-Path ([IO.Path]::GetFullPath($BuildDirectory)) 'multiconsole-desktop.exe'
+if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Build the release executable with scripts/build-transfer.ps1 first.' }
 Copy-Item -LiteralPath $exe -Destination $OutputDirectory
 $hash=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
 $utf8=New-Object Text.UTF8Encoding($false)

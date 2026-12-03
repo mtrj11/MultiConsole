@@ -5,6 +5,8 @@ $source=[IO.Path]::GetFullPath($PackageRoot)
 $fixture=Join-Path $project ('local\friend-install-tests\Fresh install with spaces '+[Guid]::NewGuid().ToString('N'))
 function Assert-True($Condition,[string]$Message){if(-not $Condition){throw $Message}}
 $manifest=Get-Content -LiteralPath (Join-Path $source 'transfer-manifest.json') -Raw | ConvertFrom-Json
+$components=Get-Content -LiteralPath (Join-Path $source 'package-components.json') -Raw | ConvertFrom-Json
+$starter=[bool]$components.starter
 Assert-True ($manifest.games -eq 0 -and $manifest.source_root -eq 'C:\MultiConsole') 'Package is not an empty, anonymous template.'
 $listed=@($manifest.files.path | Sort-Object)
 $actual=@(Get-ChildItem -LiteralPath $source -File -Recurse -Force | ForEach-Object {
@@ -18,7 +20,7 @@ foreach($entry in $manifest.files){
 $library=Get-Content -LiteralPath (Join-Path $source 'local/frontend/library.json') -Raw | ConvertFrom-Json
 Assert-True (@($library.games).Count -eq 0) 'Personal games entered the package.'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-foreach($name in @('mupen-source.zip','mgba-source.zip','cemu-source.zip','moonlight-source.zip','sunshine-game-only-source.zip','retroarch-game-only-source.zip','dolphin-nunchuk-source.zip')){
+foreach($name in $(if ($starter) { @() } else { @('mupen-source.zip','mgba-source.zip','cemu-source.zip','moonlight-source.zip','sunshine-game-only-source.zip','retroarch-game-only-source.zip','dolphin-nunchuk-source.zip') })){
     $archive=[IO.Compression.ZipFile]::OpenRead((Join-Path $source ('Source/'+$name)))
     try { $entries=@($archive.Entries | ForEach-Object FullName) } finally { $archive.Dispose() }
     Assert-True ($entries.Count -gt 50 -and -not @($entries | Where-Object { [string]::IsNullOrWhiteSpace($_) }).Count) "Incomplete source archive: $name"
@@ -40,8 +42,16 @@ foreach($id in @('n64-mupen64plus-next','gamecube-dolphin','wii-dolphin','wiiu-c
     $profile=@($settings.profiles | Where-Object id -eq $id)
     Assert-True ($profile.Count -eq 1) "Missing emulator profile: $id"
     $path=if($profile[0].backend.type -eq 'libretro'){$profile[0].backend.core_path}else{$profile[0].backend.executable}
-    Assert-True (Test-Path -LiteralPath $path -PathType Leaf) "Missing emulator: $id"
+    if ($starter) { Assert-True (-not (Test-Path -LiteralPath $path)) "Starter unexpectedly includes emulator: $id" }
+    else { Assert-True (Test-Path -LiteralPath $path -PathType Leaf) "Missing emulator: $id" }
 }
+if ($starter) {
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $active 'remote-play/GameOnly'))) 'Starter includes hosting tools.'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $active 'remote-play/Moonlight'))) 'Starter includes join tools.'
+    foreach($name in @('CONTROLLER CREDITS.md','Source/RELEASE-SOURCES.md','Source/native/wii-input/third-party/nlohmann/json.hpp','Source/7z2606-src.tar.xz')) {
+        Assert-True (Test-Path -LiteralPath (Join-Path $fixture $name)) "Source or notice missing: $name"
+    }
+} else {
 $runtime=Join-Path $active 'remote-play/GameOnly'
 $runtimeManifest=Get-Content -LiteralPath (Join-Path $runtime 'manifest.json') -Raw | ConvertFrom-Json
 foreach($name in $runtimeManifest.support_files.PSObject.Properties.Name) {
@@ -50,6 +60,7 @@ foreach($name in $runtimeManifest.support_files.PSObject.Properties.Name) {
 Assert-True ((Get-FileHash (Join-Path $runtime 'retroarch.exe')).Hash -ieq $runtimeManifest.retroarch_sha256) 'Custom RetroArch hash mismatch.'
 Assert-True ((Get-FileHash (Join-Path $runtime 'Sunshine/sunshine.exe')).Hash -ieq $runtimeManifest.sunshine_sha256) 'Custom host hash mismatch.'
 Assert-True (Test-Path -LiteralPath (Join-Path $active 'remote-play/Moonlight/Moonlight.exe')) 'Moonlight missing.'
+}
 # Start the shipped SDL helper from this copy, with no build-tree DLL search path.
 $helperInfo=New-Object Diagnostics.ProcessStartInfo
 $helperInfo.FileName=Join-Path $fixture 'multiconsole-desktop.exe'
@@ -81,4 +92,4 @@ Assert-True ($LASTEXITCODE -eq 0) 'Repeat Setup failed.'
 Assert-True ($LASTEXITCODE -eq 0) 'Installed library validation failed.'
 Assert-True ((Get-FileHash (Join-Path $active 'settings.json')).Hash -eq $before) 'Repeat setup replaced saved settings.'
 [IO.File]::WriteAllText((Join-Path $project 'local/friends-tested-install.txt'),$fixture)
-Write-Output "PASS: clean inventory, sources, initialization, rebased paths, required emulators, runtime hashes, controller helper, repeat setup and preserved settings. Fixture: $fixture"
+Write-Output "PASS: clean inventory, sources, initialization, rebased paths, optional components (starter=$starter), controller helper, repeat setup and preserved settings. Fixture: $fixture"

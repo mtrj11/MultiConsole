@@ -10,6 +10,8 @@ No Rust or Visual Studio installation is needed. Microsoft Defender must be
 available. Games, console keys, saves, accounts and pairing keys are not included.
 Open Consoles to download the emulators you want. Nothing is selected by default.
 BIOS, firmware and controller requirements are listed for each console.
+Some console and hosting downloads use this private GitHub repository. Accept
+your repository invitation, then sign in under Settings > Private repository sign-in.
 You do not need any emulator or game installed to join a friend. Local play and joining require Windows 10/11 x64;
 hosting with game-only audio requires Windows 11 (build 20348 or newer).
 

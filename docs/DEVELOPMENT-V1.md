@@ -15,7 +15,7 @@ The working setup is `local/frontend` with `target/release/multiconsole-desktop.
 - Add native console setup and mapping adapters where verified. Clearly identify remaining native setup steps and unsupported online modes.
 - Critic review, compact-window usability checks, isolated installer tests and two-PC remote-play checks before release.
 
-Version 1.0.0 is not yet published. Existing PS/Xbox games and BIOS are unavailable for gameplay validation; diagnostic/configuration tests do not establish commercial game compatibility.
+The original checkpoint below predates promotion. The release scope and remaining gameplay limits are in `RELEASE-1.0.0.md`. Existing PS/Xbox games and BIOS are unavailable for gameplay validation; diagnostic/configuration tests do not establish commercial game compatibility.
 
 ## Checkpoint — 2026-12-02
 
@@ -41,10 +41,20 @@ Validation:
 - Critic reviewed installers, source packaging, support filtering and startup update lifecycle; reported issues were fixed, with no remaining blocker in the revised startup flow.
 - Subsequent model changes: all seven archives and their extracted/nested files passed Defender; final rendered guide assets also passed. The critic caught the PS2 scan's translucent material and incorrect camera orientation; both were fixed, anchors were updated, and the follow-up review found no blocker. The Game Boy wizard's A highlight and Escape cancellation were checked in the development UI. After these changes, desktop tests passed (38 passed, 2 ignored) and strict workspace Clippy passed. The working executable, settings and library hashes remain unchanged.
 
-Still required before publishing 1.0.0:
+Release checklist recorded before promotion:
 
 1. Native PS2/PS3/Xbox controller mappings still use the emulator's own UI; the new guides are button-location references. Do not claim integrated launcher mappings for these backends. Decide whether native setup is the documented 1.0 scope or add verified adapters before promising that capability.
 2. Publish the exact pinned core archives and game-only runtime referenced by `resources/console-downloads.json`, with matching sources/licenses. Its v1.0.0 component assets do not exist yet. The install smoke used verified cached core archives and official publisher downloads.
 3. Build and validate a new minimal starter ZIP and its updater assets from release-mode development output. No 1.0.0 ZIP, tag, or release has been published in this iteration.
 4. Repeat an actual isolated two-PC video/audio/gameplay test. The second PC is reachable, and guest installation passed. Current host firewall rules are scoped to the working Sunshine executable; the isolated host needs its own narrowly scoped rule and Windows administrator approval. Do not rewrite the working rules or reuse its host state.
 5. Commercial PS/Xbox gameplay still needs user-supplied games and required BIOS/firmware. No such compatibility test has been performed. Physical Remote Plus/Nunchuk/IR and four-player hardware tests remain separate from protocol tests.
+
+## Production promotion — 2026-12-02
+
+The user requested promotion to production after inspecting the development build. Version 1.0.0 uses native emulator controller settings for the new standalone backends, with button-location references in MultiConsole. Online modes remain N64, GameCube and Wii. The release notes retain the untested gameplay and hardware limits above.
+
+- Release-mode desktop and static-CRT Setup built successfully in the isolated target.
+- All 198 automated tests passed (18 hardware/live tests ignored), and strict workspace Clippy passed. The sandbox denied four file-link fixtures; the same suite passed with normal Windows filesystem permissions.
+- A minimal starter passed Defender, fresh Setup, repeat Setup, rebased paths, absence of optional emulators/streaming tools, controller helper startup and saved-settings preservation.
+- Starter and updater executables have identical SHA-256 hashes. A real 0.1.5 executable was replaced by 1.0.0 in a disposable initialized installation; settings remained byte-for-byte unchanged and Launch validated the resulting package.
+- The critic reviewed release packaging, source/licensing inventory, update preservation and the starter checks; no code blocker remained. Private optional downloads and final uploaded assets must be verified before the draft is made the latest release.
